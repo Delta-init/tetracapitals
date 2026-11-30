@@ -567,9 +567,11 @@ export function notesForFinance(tx: any): string {
  * in cents of the currency typed. Only when every one is well formed — none at all rather than one that finance would
  * refuse the request for; the notes say them all either way.
  */
-export function paymentsForFinance(tx: any): Array<{ method: string; amountMinor: number; currency: string; receiptUrl: string; receiptName: string }> {
+export function paymentsForFinance(tx: any): Array<{ method: string; amountMinor: number; currency: string; receiptUrl: string; receiptName: string; aedMinor?: number }> {
   const list: any[] = Array.isArray(tx?.payments) ? tx.payments : [];
   if (list.length < 2 || list.length > 10) return [];
+  // Paid in several currencies (2026-11-30): each with what it came to in AED, so finance records each part as paid.
+  const mixed = tx?.payments_mixed === true && list.every((p) => Number(p?.amount_aed) > 0);
   const out = list.map((p) => {
     const url = String(p?.receipt_url ?? "");
     return {
@@ -578,6 +580,7 @@ export function paymentsForFinance(tx: any): Array<{ method: string; amountMinor
       currency: String(p?.currency ?? "").toUpperCase(),
       receiptUrl: /^https?:\/\//i.test(url) && url.length <= 1000 ? url : "",
       receiptName: String(p?.receipt_name ?? "").trim().slice(0, 200),
+      ...(mixed ? { aedMinor: Math.round(Number(p.amount_aed) * 100) } : {}),
     };
   });
   return out.every((p) => p.method && p.method.length <= 60 && p.amountMinor > 0 && /^[A-Z]{3}$/.test(p.currency)) ? out : [];

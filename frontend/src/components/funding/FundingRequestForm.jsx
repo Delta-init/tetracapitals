@@ -18,7 +18,7 @@ import TagsPicker from './TagsPicker';
 import PaymentMeetingPicker from './PaymentMeetingPicker';
 import { isMentorRole } from '../utils/roles';
 import { Mt5LoginField, MT5_LOGIN, mt5LoginOf } from '../students/mt5Accounts';
-import { PaymentRows, newPayment, paymentsOf, paymentsTotal, paymentsMissing, paymentsToSave } from './payments';
+import { PaymentRows, newPayment, paymentsOf, paymentsTotal, paymentsMissing, paymentsToSave, rowCurrency, rowCurrencies } from './payments';
 
 const NONE = '__none__';
 
@@ -287,6 +287,7 @@ const startFrom = (tx) => ({
   type: tx.type || 'DEPOSIT',
   student_id: tx.student_id || '',
   amount: tx.type === 'WITHDRAWAL' ? String(tx.amount_original || tx.amount_usd || '') : '',
+  // Mixed currencies: the request is in AED, each payment in its own (paymentsFrom).
   currency: tx.amount_currency || 'USD',
   payment_kind: tx.course_payment?.kind || '',
   payment_method: tx.payment_method || '',
@@ -305,6 +306,8 @@ const paymentsFrom = (tx) => {
   return list.map(p => newPayment({
     method: p.method || '',
     amount: p.amount > 0 ? String(p.amount) : one,
+    // Its own currency, when the request mixed them (2026-11-30); one in the request's currency follows the request's.
+    ...(p.currency && tx.payments_mixed ? { currency: p.currency } : {}),
     ...(p.collected_on ? { collected_on: p.collected_on } : {}),
     receipt_url: p.receipt_url || '',
     receipt_name: p.receipt_name || '',
@@ -353,7 +356,16 @@ export default function FundingRequestForm({ students, allStudents = [], current
     enabled: !!formData.student_id,
     retry: false,
   });
-  const typed = takesPayments ? paymentsTotal(payments) : formData.amount;
+  // Each payment in its own currency (the user, 2026-11-30: "1 payment in INR, 2 payment in AED"). All in one: the
+  // request is in that currency, as before. Mixed: the request is in AED — each payment turned into AED at the
+  // request's rates and added up — and each keeps what it was paid in.
+  const currencies = takesPayments ? rowCurrencies(payments, formData.currency) : [formData.currency];
+  const mixed = currencies.length > 1;
+  const cur = mixed ? 'AED' : currencies[0] || formData.currency;
+  const mixedMoney = mixed
+    ? payments.reduce((m, p) => { const c = convert(p.amount, rowCurrency(p, formData.currency)); return { aed: m.aed + c.aed, usd: m.usd + c.usd }; }, { aed: 0, usd: 0 })
+    : null;
+  const typed = mixed ? Math.round(mixedMoney.aed * 100) / 100 : takesPayments ? paymentsTotal(payments) : formData.amount;
 
   // Tag catalog with per-tag amounts — for BONUS, the product's price fills in the amount (which can still be changed).
   const { data: bonusTags = [] } = useQuery({
@@ -371,7 +383,9 @@ export default function FundingRequestForm({ students, allStudents = [], current
     queryFn: () => base44.entities.FundingTransaction.filter({ student_id: formData.student_id, type: 'BONUS' }),
     enabled: !!(formData.student_id && product),
   });
-  const money = convert(typed, formData.currency);
+  const money = mixed ? { aed: Math.round(mixedMoney.aed * 100) / 100, usd: Math.round(mixedMoney.usd * 100) / 100 } : convert(typed, cur);
+  /** What was paid, a part per currency: "INR 20,000 + AED 500". */
+  const paidParts = currencies.map(c => moneyText(paymentsTotal(payments.filter(p => rowCurrency(p, formData.currency) === c)), c)).join(' + ');
   const plan = coursePlan(product);
   const beforeAed = product ? paidBefore(earlier, product.name) + (Number(paidElsewhereAed) || 0) : 0;
   const fullBefore = product ? paidInFullBefore(earlier, product.name) : null;
@@ -379,7 +393,8 @@ export default function FundingRequestForm({ students, allStudents = [], current
   const kind = kinds.length === 1 ? kinds[0] : formData.payment_kind;
   const payment = product && kind ? coursePayment({ plan, kind, beforeAed, todayAed: money.aed }) : null;
   /** The payments' amounts: `first` in the first, the others emptied — methods and receipts stay. */
-  const setAmounts = (first) => setPayments(rows => rows.map((p, i) => ({ ...p, amount: i === 0 ? first : '' })));
+  // Each back in the request's currency, which the amount is typed in.
+  const setAmounts = (first) => setPayments(rows => rows.map(({ currency: _c, ...p }, i) => ({ ...p, amount: i === 0 ? first : '' })));
   // Full: the course's price fills in the first payment, in AED. Partial: what was paid today — in AED unless an
   // amount was already typed (AED first, the user, 2026-10-12).
   const chooseKind = (k) => {
@@ -538,7 +553,8 @@ export default function FundingRequestForm({ students, allStudents = [], current
       ...formData,
       // Money in: every payment, and the first one's method and receipt where only one is read (./payments).
       ...(takesPayments ? {
-        payments: paymentsToSave(payments, formData.currency),
+        payments: paymentsToSave(payments, formData.currency, mixed ? (n, c) => convert(n, c).aed : null),
+        ...(mixed ? { payments_mixed: true } : {}),
         payment_method: payments[0].method,
         screenshot_url: payments[0].receipt_url,
       } : {}),
@@ -553,7 +569,7 @@ export default function FundingRequestForm({ students, allStudents = [], current
       amount: undefined,
       currency: undefined,
       payment_kind: undefined,
-      amount_currency: formData.currency,
+      amount_currency: cur,
       amount_original: Number(typed) || 0,
       amount_aed: money.aed,
       amount_usd: money.usd,
@@ -731,7 +747,8 @@ export default function FundingRequestForm({ students, allStudents = [], current
             <div className="space-y-2 md:col-span-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <Label>{formData.type !== 'BONUS' ? 'Payments *' : kind === 'full' ? 'Full payment received *' : 'Payments received today *'}</Label>
-                <Select value={formData.currency} onValueChange={(v) => setFormData(f => ({ ...f, currency: v }))}>
+                {/* Every payment's currency at once; each row can then have its own */}
+                <Select value={formData.currency} onValueChange={(v) => { setFormData(f => ({ ...f, currency: v })); setPayments(rows => rows.map(({ currency: _c, ...p }) => p)); }}>
                   <SelectTrigger className="h-8 w-24" aria-label="Currency"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="AED">AED</SelectItem>
@@ -742,9 +759,12 @@ export default function FundingRequestForm({ students, allStudents = [], current
                 </Select>
               </div>
               {/* Part by card, part in cash: each payment with its method, amount and receipt, in the one currency */}
-              <PaymentRows rows={payments} onChange={setPayments} currency={formData.currency} />
+              <PaymentRows rows={payments} onChange={setPayments} currency={formData.currency}
+                currencies={['AED', 'INR', ...(formData.currency === 'USD' ? ['USD'] : [])]} />
               <p className="text-xs text-muted-foreground">
-                {typed > 0 ? `Total ${moneyText(typed, formData.currency)} = ${otherMoney(money, formData.currency)} · ` : ''}{rateText(formData.currency)}
+                {mixed
+                  ? <>{money.aed > 0 ? <>Paid <b>{paidParts}</b> = {aedText(money.aed)} · {usdText(money.usd)} · </> : ''}{rateText('INR')}</>
+                  : <>{typed > 0 ? `Total ${moneyText(typed, cur)} = ${otherMoney(money, cur)} · ` : ''}{rateText(cur)}</>}
               </p>
             </div>
           ) : (<>

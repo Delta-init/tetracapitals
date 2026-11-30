@@ -66,11 +66,19 @@ export function paymentsMissing(rows) {
   return '';
 }
 
-/** The rows as a request keeps them, in its currency. */
-export const paymentsToSave = (rows, currency) => rows.map(p => ({
+/** A row's currency: its own, picked on the row (the user, 2026-11-30: "1 payment in INR, 2 payment in AED"), else the
+ *  request's. */
+export const rowCurrency = (p, currency) => p?.currency || currency;
+/** The currencies the rows are in, each once, in order. */
+export const rowCurrencies = (rows, currency) => [...new Set(rows.map(p => rowCurrency(p, currency)))];
+
+/** The rows as a request keeps them, each in its own currency — with what it came to in AED (`toAed`), so finance can
+ *  record each part as it was paid. */
+export const paymentsToSave = (rows, currency, toAed) => rows.map(p => ({
   method: p.method,
   amount: amountOf(p),
-  currency,
+  currency: rowCurrency(p, currency),
+  ...(toAed ? { amount_aed: toAed(amountOf(p), rowCurrency(p, currency)) } : {}),
   collected_on: p.collected_on,
   receipt_url: p.receipt_url,
   receipt_name: p.receipt_name || '',
@@ -95,7 +103,7 @@ export const collectedText = (p) => {
 };
 
 /** The payments taken: method · amount · collected date · receipt for each, and "Add another payment". */
-export function PaymentRows({ rows, onChange, currency, methods = DEPOSIT_METHODS }) {
+export function PaymentRows({ rows, onChange, currency, methods = DEPOSIT_METHODS, currencies = null }) {
   const update = (id, patch) => onChange(prev => prev.map(p => (p.id === id ? { ...p, ...patch } : p)));
   const attach = async (id, file) => {
     update(id, { uploading: true, upload_error: '' });
@@ -129,11 +137,20 @@ export function PaymentRows({ rows, onChange, currency, methods = DEPOSIT_METHOD
                 value={p.amount}
                 onChange={(e) => update(p.id, { amount: e.target.value })}
                 placeholder="Amount"
-                className="h-9 bg-white pr-12"
+                className={currencies ? 'h-9 bg-white' : 'h-9 bg-white pr-12'}
                 aria-label={`Payment ${i + 1} amount`}
               />
-              <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-400">{currency}</span>
+              {!currencies && <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-400">{currency}</span>}
             </div>
+            {/* Its own currency (2026-11-30): part in rupees, part in dirhams — each as it was paid */}
+            {currencies && (
+              <Select value={rowCurrency(p, currency)} onValueChange={(v) => update(p.id, { currency: v })}>
+                <SelectTrigger className="h-9 w-[84px] shrink-0 bg-white text-sm" aria-label={`Payment ${i + 1} currency`}><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {(currencies.includes(rowCurrency(p, currency)) ? currencies : [...currencies, rowCurrency(p, currency)]).map(c => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            )}
             {rows.length > 1 && (
               <button
                 type="button"
