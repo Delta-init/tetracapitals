@@ -132,8 +132,8 @@ export async function handlePortalService(req: Request, path: string): Promise<R
   }
 
   /* The CS TV amounts, for Root's "CS TV amounts" page (2026-11-14; functions/csTvExtras.ts): amounts typed for a
-     Bangalore CS that the CS TV shows like payments — on Dubai's board, Bangalore's, or both. Bangalore's CSs only,
-     whatever is asked: Root's page is theirs alone. `by` is the root admin's name, kept as who added it.
+     CS that the CS TV shows like payments — on Dubai's board, Bangalore's, or both. One location's CSs at a time:
+     Bangalore's unless `location: "dubai"` is asked (2026-11-30). `by` is the root admin's name, kept as who added it.
      GET /cs-tv-amounts[?month=YYYY-MM] · POST /cs-tv-amounts { cs_id, aed, product, at?, show_on?, by } ·
      POST /cs-tv-amounts/update { id, aed?, product?, at?, show_on?, by } · POST /cs-tv-amounts/remove { id }.
      People added by name (2026-11-14) — somebody of the Bangalore academy with no CS account here, to be picked like
@@ -148,29 +148,33 @@ export async function handlePortalService(req: Request, path: string): Promise<R
     return ok(await csTvPayments(location, month));
   }
 
+  // Whose: Bangalore's CSs, or — since 2026-11-30 ("we can select Dubai employee also") — Dubai's, when asked
+  // (?location= / body.location). Nothing said: Bangalore's, as before.
+  const tvLocation = (v: unknown): "dubai" | "bangalore" => (v === "dubai" ? "dubai" : "bangalore");
   if (path === "/cs-tv-amounts" && req.method === "GET") {
-    return ok(await listExtras("bangalore", url.searchParams.get("month")));
+    return ok(await listExtras(tvLocation(url.searchParams.get("location")), url.searchParams.get("month")));
   }
   if ((path.startsWith("/cs-tv-amounts") || path.startsWith("/cs-tv-people")) && req.method === "POST") {
     const by = { name: `${String(body.by ?? "").trim().slice(0, 80) || "A root admin"} (Root)` };
+    const where = tvLocation(body.location);
     if (path === "/cs-tv-people") {
-      const r = await addTvPerson(body, by, "bangalore");
+      const r = await addTvPerson(body, by, where);
       return typeof r === "string" ? refuse(400, "VALIDATION_ERROR", r) : ok(r);
     }
     if (path === "/cs-tv-people/remove") {
-      return (await removeTvPerson(body.id, "bangalore")) ? ok({ removed: true }) : refuse(404, "NOT_FOUND", "They are no longer there");
+      return (await removeTvPerson(body.id, where)) ? ok({ removed: true }) : refuse(404, "NOT_FOUND", "They are no longer there");
     }
     if (path === "/cs-tv-amounts") {
-      const r = await addExtra(body, by, "bangalore");
+      const r = await addExtra(body, by, where);
       return typeof r === "string" ? refuse(400, "VALIDATION_ERROR", r) : ok(r);
     }
     if (path === "/cs-tv-amounts/update") {
-      const r = await updateExtra(body, by, "bangalore");
+      const r = await updateExtra(body, by, where);
       if (r === null) return refuse(404, "NOT_FOUND", "That amount is no longer there");
       return typeof r === "string" ? refuse(400, "VALIDATION_ERROR", r) : ok(r);
     }
     if (path === "/cs-tv-amounts/remove") {
-      return (await removeExtra(body.id, "bangalore")) ? ok({ removed: true }) : refuse(404, "NOT_FOUND", "That amount is no longer there");
+      return (await removeExtra(body.id, where)) ? ok({ removed: true }) : refuse(404, "NOT_FOUND", "That amount is no longer there");
     }
   }
 
