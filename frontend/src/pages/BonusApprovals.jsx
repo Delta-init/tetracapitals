@@ -25,6 +25,11 @@ import { ReceiptsButton, methodsText } from '@/components/funding/payments';
 import { usdText, bonusUsdOf, bonusLabel, partLabel, receivedOf, sourceLabel, paidLines, paidText, PaidLine, upgradeReceiptsOf, receiptTxOf, extraReceiptsOf } from '@/components/funding/mt5Cells';
 import { useUrlState } from '@/components/utils/urlState';
 
+/** The CS on the request, as Funding Requests shows it (2026-12-03) — the student may be with another CS now. */
+const csOf = (t) => t.primary_mentor_name || t.student?.cs || '';
+/** Who the student's CS is now, when it isn't the one on the request. */
+const csNow = (t) => (t.student?.cs && t.student.cs !== csOf(t) ? t.student.cs : '');
+
 /*
  * MT5 Bonus Approvals (the user, 2026-10-04): every MT5 bonus waiting for a broker admin or a Super Admin, in one place —
  * the bonus promised at a sales close, which the student's onboarding (and the salesperson's commission) waits on, and
@@ -79,7 +84,8 @@ const EXPORT_COLUMNS = [
   { header: 'Email', value: t => t.student?.email },
   { header: 'Code', value: t => t.student?.student_code || t.student_code },
   { header: 'Level', value: t => (t.student?.level === 'LEVEL_2' ? 'Level 2' : t.student?.level ? 'Level 1' : '') },
-  { header: 'CS', value: t => t.student?.cs || t.primary_mentor_name },
+  { header: 'CS', value: t => csOf(t) },
+  { header: 'CS now', value: t => t.student?.cs },
   { header: 'Team', value: t => t.student?.team },
   { header: 'Meeting by', value: t => t.meeting_mentor_name },
   { header: 'MT5 login', value: t => t.mt5_login },
@@ -185,20 +191,20 @@ export default function BonusApprovals() {
   });
 
   const needle = q.trim().toLowerCase();
-  const csOptions = useMemo(() => [...new Set(['pending', 'approved', 'rejected', 'returned'].flatMap(k => (data?.[k] || []).map(t => t.student?.cs || t.primary_mentor_name)).filter(Boolean))].sort(), [data]);
+  const csOptions = useMemo(() => [...new Set(['pending', 'approved', 'rejected', 'returned'].flatMap(k => (data?.[k] || []).map(csOf)).filter(Boolean))].sort(), [data]);
   const dayOf = (iso) => (iso ? new Date(new Date(iso).getTime() + 4 * 3_600_000).toISOString().slice(0, 10) : '');   // UAE day
   const listOf = (key) => (key === 'all' ? ['pending', 'returned', 'approved', 'rejected'].flatMap(k => data?.[k] || []) : data?.[key] || []);
   const rows = useMemo(() => {
     const out = listOf(tab).filter(t => {
       if (type !== 'all' && t.type !== type) return false;
-      if (needle && ![t.student?.full_name, t.student?.student_code, t.student?.email, t.student?.cs, t.mt5_login, t.mt5_email, t.course, t.student_name, t.transaction_id, t.user_id, t.sales_close?.invoice_number, ...(t.student?.invoices || []).map(f => f.invoice_number), ...(t.student?.closed_by || []).map(c => c.name)]
+      if (needle && ![t.student?.full_name, t.student?.student_code, t.student?.email, csOf(t), t.student?.cs, t.mt5_login, t.mt5_email, t.course, t.student_name, t.transaction_id, t.user_id, t.sales_close?.invoice_number, ...(t.student?.invoices || []).map(f => f.invoice_number), ...(t.student?.closed_by || []).map(c => c.name)]
         .some(v => String(v || '').toLowerCase().includes(needle))) return false;
       // The date range: when it was requested (Approved / Rejected are already that range's decisions, from the server).
       if (tabOf(t) === 'pending' || tabOf(t) === 'returned') {
         const d = dayOf(t.resubmitted_at || t.requested_at || t.created_date);
         if ((from && d < from) || (to && d > to)) return false;
       }
-      if (csF !== 'all' && (t.student?.cs || t.primary_mentor_name) !== csF) return false;
+      if (csF !== 'all' && csOf(t) !== csF) return false;
       if (source !== 'all' && t.source !== source) return false;
       if (mt5F !== 'all' && (mt5F === 'has') !== !!t.mt5_login) return false;
       if (emailF !== 'all' && (emailF === 'has') !== !!t.student?.email) return false;
@@ -212,7 +218,7 @@ export default function BonusApprovals() {
       amount_high: (a, b) => (Number(b.amount_usd) || 0) - (Number(a.amount_usd) || 0),
       amount_low: (a, b) => (Number(a.amount_usd) || 0) - (Number(b.amount_usd) || 0),
       student: (a, b) => String(a.student?.full_name || a.student_name || '').localeCompare(String(b.student?.full_name || b.student_name || '')),
-      cs: (a, b) => String(a.student?.cs || a.primary_mentor_name || '').localeCompare(String(b.student?.cs || b.primary_mentor_name || '')),
+      cs: (a, b) => String(csOf(a)).localeCompare(String(csOf(b))),
     }[sort];
     // Pending keeps corrected ones first whatever the order — they were waiting already.
     return by ? [...out].sort((a, b) => (tab === 'pending' ? (b.corrected?.at ? 1 : 0) - (a.corrected?.at ? 1 : 0) : 0) || by(a, b)) : out;
@@ -380,7 +386,9 @@ export default function BonusApprovals() {
                               {t.corrected?.at && <div className="mt-1 text-[11px] font-medium text-emerald-700">Corrected by {t.corrected.by_name}{t.corrected.changed?.length ? ` — ${t.corrected.changed.join(', ')}` : ''}{t.corrected.note ? ` (“${t.corrected.note}”)` : ''}</div>}
                             </td>
                             <td className="whitespace-nowrap px-3 py-2.5">
-                              <div className="text-slate-700">{t.student?.cs || t.primary_mentor_name || <span className="text-slate-400">No CS</span>}</div>
+                              <div className="text-slate-700">{csOf(t) || <span className="text-slate-400">No CS</span>}</div>
+                              {/* The team is the student's today, so it goes with who their CS is now */}
+                              {csNow(t) && <div className="text-xs text-slate-400">Now with {csNow(t)}</div>}
                               {t.student?.team && <div className="text-xs text-slate-400">{t.student.team}</div>}
                             </td>
                             <td className="whitespace-nowrap px-3 py-2.5 text-sm text-slate-600">{t.meeting_mentor_name || '—'}</td>
