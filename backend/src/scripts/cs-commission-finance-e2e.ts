@@ -541,6 +541,42 @@ r = await call("POST", "/api/functions/creditCommission", { transaction_id: Stri
 check("…credited again once both are counted: still nothing — what a stop left out is not made up later", r.status === 200 && r.body?.skipped === true && /counting was stopped/.test(r.body.reason ?? "")
   && !(await db.collection("commission_credits").countDocuments({ transaction_id: String(b.tx?._id) })), show(r));
 
+step("8. Who held the meeting behind each line (2026-12-03)");
+const vin = person("Mentor Vin", "junior_mentor"), wai = person("Mentor Wai", "senior_mentor");
+const FT = Array.from({ length: 7 }, () => new ObjectId());
+const onFt = (who: any, n: number, usd: number, extra: Record<string, unknown> = {}) => credit(who, "bonus_with", usd, "2026-03-05", { transaction_id: String(FT[n]), ...extra });
+await db.collection("users").insertMany([vin, wai]);
+await db.collection("funding_transactions").insertMany([
+  { _id: FT[0], meeting_mentor_id: String(vin._id), meeting_mentor_name: "Old name" },
+  { _id: FT[1], meeting_mentor_none: true },
+  { _id: FT[2], meeting_mentor_id: String(chief._id) },
+  { _id: FT[3], meeting_mentor_id: String(blrChief._id) },
+  { _id: FT[4], meeting_mentor_id: String(wai._id), commission_stopped: [{ recipient_id: String(wai._id), recipient_name: wai.full_name, position: "Meeting mentor", commission_usd: 4 }] },
+  { _id: FT[5] },
+  { _id: FT[6], meeting_mentor_id: String(vin._id) },
+] as any[]);
+await db.collection("commission_credits").insertMany([
+  ...FT.map((_, n) => onFt(csA, n, 10 + n)),
+  onFt(vin, 0, 2, { position: "Meeting mentor", percentage: 2, base_amount: 100 }),
+  onFt(chief, 2, 8, { position: "Chief", percentage: 4, base_amount: 200 }),
+  onFt(vin, 6, 2, { position: "Meeting mentor", percentage: 2, status: "cancelled" }),
+  credit(csA, "bonus_with", 99, "2026-03-06", { from_pool: true, transaction_id: String(FT[0]) }),
+  { ...pooled(jay, "bonus_with", 3, "2026-03-05"), transaction_id: String(FT[0]) },
+]);
+r = await list("bonus", "2026-03");
+const mOn = (n: number) => row(csA).credits.find((c: any) => c.funding_id === String(FT[n]) && !c.from_pool)?.meeting;
+check("a mentor paid: their name now, 2% of 100 = 2", mOn(0)?.name === "Mentor Vin" && mOn(0).percentage === 2 && mOn(0).base_usd === 100 && mOn(0).amount_usd === 2 && !mOn(0).chief, JSON.stringify(mOn(0)));
+check("…the mentor's own line says so too", row(vin)?.credits.some((c: any) => c.meeting?.name === "Mentor Vin" && c.meeting.amount_usd === 2));
+check("None picked: no meeting", mOn(1)?.none === true && mOn(1).name === "");
+check("a Chief's own meeting: no meeting commission, their Chief's 4% = 8 on it", mOn(2)?.chief === true && mOn(2).amount_usd === 0 && mOn(2).chief_percentage === 4 && mOn(2).chief_usd === 8, JSON.stringify(mOn(2)));
+check("a Chief with nothing on it", mOn(3)?.chief === true && mOn(3).chief_usd === 0);
+check("a mentor whose counting was stopped: named, stopped, nothing", mOn(4)?.name === "Mentor Wai" && mOn(4).stopped === true && mOn(4).amount_usd === 0);
+check("a payment that says nothing: none given", mOn(5) === null);
+check("a cancelled mentor credit isn't shown as paid: named, nothing", mOn(6)?.name === "Mentor Vin" && mOn(6).amount_usd === 0);
+check("a split pool's share has none; a pool's accrual has its payment's", row(csA).credits.find((c: any) => c.from_pool)?.meeting === null
+  && row(jay)?.pool[0]?.credits[0]?.meeting?.name === "Mentor Vin", JSON.stringify(row(jay)?.pool));
+check("the totals are as without it", row(csA).total_usd === 10 + 11 + 12 + 13 + 14 + 15 + 16 + 99, String(row(csA).total_usd));
+
 await client.close();
 console.log(`\n${fail ? "\x1b[31m" : "\x1b[32m"}${pass}/${pass + fail} checks passed\x1b[0m`);
 process.exit(fail ? 1 : 0);

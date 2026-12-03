@@ -166,6 +166,52 @@ async function person(id: string, idx: Awaited<ReturnType<typeof teamIndex>>) {
   return { name: String(u?.full_name ?? ""), email: String(u?.email ?? "").trim().toLowerCase(), location: await locationOfUser(id, idx) };
 }
 
+/**
+ * Who held the meeting behind each payment, for finance to show (2026-12-03) — nothing is counted from it. The Meeting
+ * mentor credit on the payment when there is one (its % and amount); else whom the request names: a Chief (whose own
+ * meeting adds nothing to their Chief's %, given if they have it on this payment), or a mentor not credited (counting
+ * stopped, or the plan pays none); "None" picked: none. A payment that says nothing: absent.
+ */
+async function meetingsOf(transactionIds: string[]) {
+  const ids = [...new Set(transactionIds.filter(Boolean))];
+  const out = new Map<string, Record<string, unknown>>();
+  if (!ids.length) return out;
+  const oids = ids.map((x) => toObjectId(x)).filter(Boolean);
+  const [credits, requests] = (await Promise.all([
+    col("commission_credits").find({ transaction_id: { $in: ids }, is_pool: { $ne: true }, status: { $ne: "cancelled" } } as any,
+      { projection: { transaction_id: 1, recipient_id: 1, recipient_name: 1, position: 1, percentage: 1, base_amount: 1, commission_usd: 1 } }).toArray(),
+    col("funding_transactions").find({ _id: { $in: oids } } as any,
+      { projection: { meeting_mentor_id: 1, meeting_mentor_name: 1, meeting_mentor_none: 1, commission_stopped: 1 } }).toArray(),
+  ])) as [any[], any[]];
+  const named = [...new Set([...credits.filter((c) => c.position === "Meeting mentor").map((c) => String(c.recipient_id)), ...requests.map((t) => String(t.meeting_mentor_id ?? ""))].filter(Boolean))];
+  const users = (await col("users").find({ _id: { $in: named.map((x) => toObjectId(x)).filter(Boolean) } } as any, { projection: { full_name: 1, app_role: 1 } }).toArray()) as any[];
+  const userOf = new Map(users.map((u) => [String(u._id), u]));
+  const byPayment = new Map<string, any[]>();
+  for (const c of credits) { const k = String(c.transaction_id); byPayment.set(k, [...(byPayment.get(k) ?? []), c]); }
+  const requestOf = new Map(requests.map((t) => [String(t._id), t]));
+  for (const id of ids) {
+    const theirs = byPayment.get(id) ?? [], t = requestOf.get(id);
+    const m = theirs.find((c) => c.position === "Meeting mentor");
+    const blank = { name: "", none: false, chief: false, stopped: false, percentage: 0, base_usd: 0, amount_usd: 0, chief_percentage: 0, chief_usd: 0 };
+    if (m) {
+      out.set(id, { ...blank, name: String(userOf.get(String(m.recipient_id))?.full_name ?? m.recipient_name ?? ""),
+        percentage: Number(m.percentage) || 0, base_usd: cents(Number(m.base_amount) || 0), amount_usd: cents(Number(m.commission_usd) || 0) });
+    } else if (t?.meeting_mentor_none === true) {
+      out.set(id, { ...blank, none: true });
+    } else if (t?.meeting_mentor_id) {
+      const who = String(t.meeting_mentor_id), u = userOf.get(who), chief = u?.app_role === "chief_mentor";
+      const own = chief ? theirs.filter((c) => String(c.recipient_id) === who) : [];
+      out.set(id, { ...blank, name: String(u?.full_name ?? t.meeting_mentor_name ?? ""), chief,
+        stopped: (t.commission_stopped ?? []).some((s: any) => s.position === "Meeting mentor"),
+        chief_percentage: own.reduce((n, c) => n + (Number(c.percentage) || 0), 0), chief_usd: cents(own.reduce((n, c) => n + (Number(c.commission_usd) || 0), 0)) });
+    } else if ((t?.commission_stopped ?? []).some((s: any) => s.position === "Meeting mentor")) {
+      const s = t.commission_stopped.find((x: any) => x.position === "Meeting mentor");
+      out.set(id, { ...blank, name: String(s.recipient_name ?? ""), stopped: true });
+    }
+  }
+  return out;
+}
+
 export async function handleFinanceCsCommission(req: Request): Promise<Response> {
   const refused = guard(req);
   if (refused) return refused;
@@ -194,11 +240,13 @@ export async function handleFinanceCsCommission(req: Request): Promise<Response>
   }
   // Someone stopped now or at some time before: their share leaves out what was written meanwhile (2026-11-13).
   const share = (g: Pool, memberId: string) => shareOf(g, memberId, windows);
+  const meetings = await meetingsOf([...credits.filter((c) => c.from_pool !== true), ...pools.flatMap((g) => g.accruals)].map((c) => String(c.transaction_id ?? "")));
+  const meetingOf = (c: any) => (c.from_pool === true ? null : meetings.get(String(c.transaction_id ?? "")) ?? null);
   const poolCredit = (c: any) => ({
     id: String(c._id), date: String(c.requested_at || c.created_date || ""), student: String(c.student_name ?? ""),
     method: String(c.method), level: Number(c.level) || 0, position: String(c.position ?? ""), percentage: Number(c.percentage) || 0,
     base_usd: cents(Number(c.base_amount) || 0), amount_usd: cents(Number(c.commission_usd) || 0), held_by: String(c.recipient_name ?? ""),
-    txn_id: String(c.txn_id ?? ""), initiator: String(c.initiator_name ?? ""), funding_id: String(c.transaction_id ?? ""),
+    txn_id: String(c.txn_id ?? ""), initiator: String(c.initiator_name ?? ""), funding_id: String(c.transaction_id ?? ""), meeting: meetingOf(c),
   });
   const people = [];
   for (const [id, mine] of byPerson) {
@@ -228,6 +276,8 @@ export async function handleFinanceCsCommission(req: Request): Promise<Response>
           funding_id: String(c.transaction_id ?? ""),
           // A share of a split Senior/Junior pool, not a credit on one bonus or deposit (2026-11-07).
           from_pool: c.from_pool === true,
+          // Who held the meeting behind it, and what it paid them (2026-12-03).
+          meeting: meetingOf(c),
         })),
       approval: approvalView(approvalOf.get(id)),
       // Their counting stopped by finance — when, by whom, why — or null; and what finance added or deducted for this
