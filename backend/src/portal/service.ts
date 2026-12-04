@@ -13,6 +13,8 @@ import { studentWorkflow, studentWorkflowStudents, isWorkflowBox } from "../stud
 import { csOverview, csDetail, type Period } from "./csOverview";
 import { CallFilterError, callsForPortal, recordingLinkForPortal } from "./calls";
 import { mentorReport, mentorReportDates, mentorReportDetail } from "../functions/mentorReport";
+import { meetingsClosedForPortal } from "../functions/meetingsClosed";
+import { lmsConfigured, LmsError } from "../lib/lms";
 import { instructorReviewList, reviewTrouble } from "../functions/instructorReviews";
 import { csTvPayments } from "../functions/csTv";
 import { addExtra, addTvPerson, listExtras, removeExtra, removeTvPerson, updateExtra } from "../functions/csTvExtras";
@@ -194,6 +196,22 @@ export async function handlePortalService(req: Request, path: string): Promise<R
     const from = url.searchParams.get("from"), to = url.searchParams.get("to");
     const why = mentorReportDates(from, to);
     return why ? refuse(400, "VALIDATION_ERROR", why) : ok(await mentorReport(null, from!, to!));
+  }
+  /* GET /meetings-closed?from&to — CS Portal's student meetings in those days (Dubai days, `to` included, ≤ 400 days)
+     with the course payment each became and Converted, as Meetings done works them out, plus the course payments that
+     name a "Meeting Conducted By" mentor but no meeting (functions/meetingsClosed.ts) — Root's meetings report
+     (2026-12-04). Read only. */
+  if (path === "/meetings-closed" && req.method === "GET") {
+    const from = url.searchParams.get("from") ?? "", to = url.searchParams.get("to") ?? "";
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) return refuse(400, "VALIDATION_ERROR", "Say which days: from and to (YYYY-MM-DD)");
+    if (Date.parse(to) - Date.parse(from) > 400 * 86_400_000) return refuse(400, "VALIDATION_ERROR", "At most 400 days at a time");
+    if (!lmsConfigured()) return refuse(503, "LMS_NOT_LINKED", "The LMS isn't linked on this server");
+    try {
+      return ok(await meetingsClosedForPortal(from, to));
+    } catch (err) {
+      if (err instanceof LmsError) return refuse(err.status >= 400 && err.status < 600 ? err.status : 502, "LMS_ERROR", err.message);
+      throw err;
+    }
   }
   /* GET /mentor-report/details?kind&from&to[&mentorId&programId] — the rows behind one number (2026-10-27). */
   if (path === "/mentor-report/details" && req.method === "GET") {
