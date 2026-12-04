@@ -4,6 +4,7 @@ import { toObjectId } from "../lib/id";
 import type { AuthUser } from "../auth/middleware";
 import { locationOfUser } from "../lib/userLocation";
 import { stoppedNow } from "../finance/commissionStops";
+import { rupeePartOf, rupeeFields } from "../finance/rupeePart";
 
 /**
  * POST /api/functions/creditCommission
@@ -202,6 +203,9 @@ export async function creditCommissionFor(txId: string, opts: { preview?: boolea
     commissionBase = clamp(priorNet + delta) - clamp(priorNet);
   }
 
+  // What was paid in rupees earns its commission in rupees (2026-12-04, finance/rupeePart.ts).
+  const rupee = rupeePartOf(tx);
+
   const studentOid = tx.student_id ? toObjectId(tx.student_id) : null;
   const student: any = studentOid ? await col("students").findOne({ _id: studentOid }, { projection: { email: 1 } }) : null;
   const studentEmail = student?.email || null;
@@ -235,6 +239,7 @@ export async function creditCommissionFor(txId: string, opts: { preview?: boolea
       base_amount: commissionBase,   // capped commissionable base (deposit); full amount for bonus
       full_amount: amount,           // the raw transaction amount, for reference
       commission_usd: commissionBase * (pct / 100),
+      ...rupeeFields(rupee, commissionBase, amount, pct),
       student_id: tx.student_id,
       student_name: tx.student_name,
       student_email: studentEmail,
@@ -278,6 +283,7 @@ export async function creditCommissionFor(txId: string, opts: { preview?: boolea
       transaction_id: txId, transaction_type: tx.type, plan_id: plan._id.toString(), plan_name: plan.name, method: methodKey,
       bonus_type: bonusType, tag: tagName, level: levels.length + 1, position: "Meeting mentor", percentage: meeting.pct,
       base_amount: commissionBase, full_amount: amount, commission_usd: commissionBase * (meeting.pct / 100),
+      ...rupeeFields(rupee, commissionBase, amount, meeting.pct),
       student_id: tx.student_id, student_name: tx.student_name, student_email: studentEmail, txn_id: txnId,
       initiator_id: startId, initiator_name: tx.initiating_mentor_name || tx.primary_mentor_name, requested_at: tx.requested_at,
       created_date: now, updated_date: now, is_pool: false, recipient_id: m._id.toString(), recipient_name: m.full_name, status: "accrued",

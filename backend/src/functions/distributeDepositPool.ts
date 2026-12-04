@@ -1,3 +1,4 @@
+import { rupeeSum } from "../finance/rupeePart";
 import { col } from "../db";
 import { json, error, forbidden } from "../lib/response";
 import { toObjectId } from "../lib/id";
@@ -141,6 +142,8 @@ export async function splitPool(groupId: string, method: string, period: string,
     percentage: null,
     base_amount: null,
     commission_usd: ownOf.get(id) ?? 0,
+    // What of it was paid in rupees, kept in rupees (2026-12-04): their own accruals', outside a stop.
+    ...rupeeSum(pooled.filter((c) => c.recipient_id === id && !inStop(c, stops))),
     student_name: `Pool payout (${period})`,
     initiator_name: groupName,
     status: "accrued",

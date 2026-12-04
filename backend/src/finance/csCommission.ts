@@ -125,6 +125,16 @@ async function poolsOf(kind: string, range: { start: Date; end: Date }): Promise
  *  less those written while their counting was stopped, resumed since or not (2026-11-13): those are nobody's. */
 const shareOf = (g: Pool, memberId: string, stops: StopWindows) =>
   g.accruals.filter((c) => String(c.recipient_id) === memberId && !inStop(c, stops)).reduce((t, c) => t + (Number(c.commission_usd) || 0), 0);
+/**
+ * The rupee part of commission (2026-12-04, ./rupeePart.ts): what of it was paid in rupees, in rupees (`inr`), and the
+ * dollars that stands for (`inr_usd`) — finance pays `inr` in rupees and the rest of the dollars as before.
+ */
+const rupeesOf = (credits: any[]) => ({
+  inr: cents(credits.reduce((t, c) => t + (Number(c.commission_inr) || 0), 0)),
+  inr_usd: cents(credits.reduce((t, c) => t + (Number(c.commission_inr_usd) || 0), 0)),
+});
+const rupeeShareOf = (g: Pool, memberId: string, stops: StopWindows) =>
+  rupeesOf(g.accruals.filter((c) => String(c.recipient_id) === memberId && !inStop(c, stops)));
 
 /** Split the pools given, as Delta finance; the first refusal stops it. `only`: just that member's own share of each (2026-11-13). */
 async function splitAll(pools: Pool[], period: string, by: string, only?: string) {
@@ -246,6 +256,7 @@ export async function handleFinanceCsCommission(req: Request): Promise<Response>
     id: String(c._id), date: String(c.requested_at || c.created_date || ""), student: String(c.student_name ?? ""),
     method: String(c.method), level: Number(c.level) || 0, position: String(c.position ?? ""), percentage: Number(c.percentage) || 0,
     base_usd: cents(Number(c.base_amount) || 0), amount_usd: cents(Number(c.commission_usd) || 0), held_by: String(c.recipient_name ?? ""),
+    base_inr: cents(Number(c.base_inr) || 0), amount_inr: cents(Number(c.commission_inr) || 0), inr_usd: cents(Number(c.commission_inr_usd) || 0),
     txn_id: String(c.txn_id ?? ""), initiator: String(c.initiator_name ?? ""), funding_id: String(c.transaction_id ?? ""), meeting: meetingOf(c),
   });
   const people = [];
@@ -258,6 +269,10 @@ export async function handleFinanceCsCommission(req: Request): Promise<Response>
       email: who.email,
       location: who.location,
       total_usd: cents(mine.reduce((t, c) => t + (Number(c.commission_usd) || 0), 0)),
+      // Of that, what was paid in rupees (2026-12-04): in rupees, and the dollars it stands for — theirs, then their pools'.
+      total_inr: rupeesOf(mine).inr, total_inr_usd: rupeesOf(mine).inr_usd,
+      pool_inr: cents(theirPools.reduce((t, g) => t + rupeeShareOf(g, id, windows).inr, 0)),
+      pool_inr_usd: cents(theirPools.reduce((t, g) => t + rupeeShareOf(g, id, windows).inr_usd, 0)),
       // Their share of each pool not split yet — what Distribute would pay them now (2026-11-07).
       pool_usd: cents(theirPools.reduce((t, g) => t + share(g, id), 0)),
       pool: theirPools.map((g) => ({
@@ -271,6 +286,8 @@ export async function handleFinanceCsCommission(req: Request): Promise<Response>
           id: String(c._id), date: String(c.requested_at || c.created_date || ""), student: String(c.student_name ?? ""),
           method: String(c.method), level: Number(c.level) || 0, position: String(c.position ?? ""), percentage: Number(c.percentage) || 0,
           base_usd: cents(Number(c.base_amount) || 0), amount_usd: cents(Number(c.commission_usd) || 0), status: String(c.status ?? ""),
+          // Its rupee part (2026-12-04): the rupees it was on, its commission in rupees, and the dollars that stands for.
+          base_inr: cents(Number(c.base_inr) || 0), amount_inr: cents(Number(c.commission_inr) || 0), inr_usd: cents(Number(c.commission_inr_usd) || 0),
           txn_id: String(c.txn_id ?? ""), initiator: String(c.initiator_name ?? ""),
           // The funding request it came from (2026-11-07) — finance finds the bonus or deposit, and its invoice, by it.
           funding_id: String(c.transaction_id ?? ""),
@@ -319,6 +336,8 @@ export async function handleFinanceCsCommissionApprove(req: Request): Promise<Re
   const adjustments = (await adjustmentRows({ kind: a.kind, period: a.period, recipient_id: a.recipientId })).map(adjustmentView);
   const answer = (already: boolean, override = false) => ok({
     already, total_usd: cents(mine.reduce((t, c) => t + (Number(c.commission_usd) || 0), 0)), credit_ids: mine.map((c) => String(c._id)),
+    // Of that, what was paid in rupees (2026-12-04): in rupees, and the dollars it stands for.
+    total_inr: rupeesOf(mine).inr, total_inr_usd: rupeesOf(mine).inr_usd,
     name: who.name || String(mine[0]?.recipient_name ?? ""), email: who.email, location: who.location,
     /** Released by Delta finance before the broker admin and academic head (2026-11-06). */
     finance_override: override,

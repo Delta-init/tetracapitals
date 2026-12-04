@@ -577,6 +577,51 @@ check("a split pool's share has none; a pool's accrual has its payment's", row(c
   && row(jay)?.pool[0]?.credits[0]?.meeting?.name === "Mentor Vin", JSON.stringify(row(jay)?.pool));
 check("the totals are as without it", row(csA).total_usd === 10 + 11 + 12 + 13 + 14 + 15 + 16 + 99, String(row(csA).total_usd));
 
+step("9. What was paid in rupees, in rupees (2026-12-04)");
+{
+  const { rupeePartOf, rupeeFields } = await import("../finance/rupeePart");
+  const near = (x: number, y: number) => Math.abs(x - y) < 0.011;
+  const none = rupeePartOf({ amount_currency: "AED", amount_original: 1000, amount_usd: 272.48, payments: [{ method: "CARD PAYMENT", amount: 1000 }] });
+  check("a request in AED: no rupee part, and its credit gets no rupee fields", none.share === 0 && none.rupees === 0 && Object.keys(rupeeFields(none, 272.48, 272.48, 2)).length === 0);
+  const all = rupeePartOf({ amount_currency: "INR", amount_original: 20000, amount_usd: 236, fx_rate_usd_per_inr: 0.0118, payments: [{ method: "INR TRANSFER", amount: 20000 }] });
+  const allF = rupeeFields(all, 236, 236, 2);
+  check("typed in rupees: all of it — 2% of INR 20,000 = INR 400, standing for all its dollars", all.share === 1 && all.rupees === 20000 && allF.base_inr === 20000 && allF.commission_inr === 400 && near(allF.commission_inr_usd!, 4.72), JSON.stringify(allF));
+  const old = rupeePartOf({ amount_currency: "INR", amount_original: 5000, amount_usd: 50 });
+  check("…a request from before payments were listed: its typed rupees", old.share === 1 && old.rupees === 5000);
+  // INR 20,000 at 0.0118 = $236; AED 500 = $136.24 → 63.4% in rupees.
+  const mix = rupeePartOf({ amount_currency: "AED", payments_mixed: true, fx_rate_usd_per_inr: 0.0118,
+    payments: [{ method: "INR TRANSFER", amount: 20000, currency: "INR" }, { method: "CARD PAYMENT", amount: 500, currency: "AED" }] });
+  const mixF = rupeeFields(mix, 372.24, 372.24, 10);
+  check("part in rupees, part in AED: split by what each came to — the rupees keep INR 20,000, the rest stays dollars",
+    near(mix.share, 236 / 372.24) && mix.rupees === 20000 && mixF.commission_inr === 2000 && near(mixF.commission_inr_usd!, 23.6), JSON.stringify({ mix, mixF }));
+  const razor = rupeePartOf({ amount_currency: "AED", amount_original: 367, amount_usd: 100, fx_rate_usd_per_inr: 0.0125, payments: [{ method: "Razorpay", amount: 367 }] });
+  check("Razorpay typed in AED: rupees all the same, at the request's rate — $100 = INR 8,000", razor.share === 1 && razor.rupees === 8000, JSON.stringify(razor));
+  const capped = rupeeFields(all, 118, 236, 2), back = rupeeFields(all, -236, 236, 2);
+  check("a deposit counted on half (the cap): half its rupees; a withdrawal: minus", capped.base_inr === 10000 && capped.commission_inr === 200 && back.commission_inr === -400, JSON.stringify({ capped, back }));
+
+  // As finance is told: per credit, per person, and their share of a pool not split yet.
+  const rupees = (inr: number, usd: number) => ({ inr_share: 1, base_inr: inr * 10, commission_inr: inr, commission_inr_usd: usd });
+  await db.collection("commission_credits").insertMany([
+    credit(csA, "bonus_with", 30, "2026-02-03"),
+    credit(csA, "bonus_with", 12, "2026-02-04", rupees(1000, 12)),
+    credit(csA, "bonus_with", 20, "2026-02-05", { inr_share: 0.5, base_inr: 8000, commission_inr: 800, commission_inr_usd: 10 }),
+    pooled(jay, "bonus_with", 10, "2026-02-06"), { ...pooled(jay, "bonus_with", 6, "2026-02-07"), ...rupees(500, 6) }, pooled(sam, "bonus_with", 5, "2026-02-06"),
+  ]);
+  r = await list("bonus", "2026-02");
+  const a = row(csA), j = row(jay);
+  check("a person: the whole in dollars as before (62), and of it INR 1,800 standing for $22", a?.total_usd === 62 && a.total_inr === 1800 && a.total_inr_usd === 22, JSON.stringify({ t: a?.total_usd, i: a?.total_inr, u: a?.total_inr_usd }));
+  check("…each credit says its own: none, all, half", a.credits.map((c: any) => `${c.amount_inr}/${c.inr_usd}`).join(" ") === "0/0 1000/12 800/10", a.credits.map((c: any) => `${c.amount_inr}/${c.inr_usd}`).join(" "));
+  check("a pool member: their share's rupee part too (INR 500 of their $16)", j?.pool_usd === 16 && j.pool_inr === 500 && j.pool_inr_usd === 6 && row(sam).pool_inr === 0, JSON.stringify({ p: j?.pool_usd, i: j?.pool_inr, u: j?.pool_inr_usd }));
+  check("…and the accrual in the pool says its own", j.pool[0].credits.some((c: any) => c.amount_inr === 500 && c.inr_usd === 6));
+  // Approving splits the pool: the member's payout keeps the rupee part, and the approval answers with it.
+  await db.collection("commission_period_approvals").insertOne({ kind: "bonus", period: "2026-02", recipient_id: String(jay._id), overall_status: "pending_finance_approval" });
+  const done = await approve(String(jay._id), "2026-02");
+  const payout: any = await db.collection("commission_credits").findOne({ from_pool: true, pool_period: "2026-02", recipient_id: String(jay._id) });
+  check("approved: the pool split, their payout $16 with INR 500 for $6 of it, and the approval says so",
+    done.status === 200 && done.body.data?.total_usd === 16 && done.body.data.total_inr === 500 && done.body.data.total_inr_usd === 6
+    && payout?.commission_usd === 16 && payout.commission_inr === 500 && payout.commission_inr_usd === 6, `${show(done)} | ${JSON.stringify(payout)}`);
+}
+
 await client.close();
 console.log(`\n${fail ? "\x1b[31m" : "\x1b[32m"}${pass}/${pass + fail} checks passed\x1b[0m`);
 process.exit(fail ? 1 : 0);
