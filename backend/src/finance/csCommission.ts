@@ -6,6 +6,7 @@ import { locationOfUser, teamIndex } from "../lib/userLocation";
 import { METHODS, periodRange, releaseCredits } from "../functions/approveCommissionPeriod";
 import { splitPool } from "../functions/distributeDepositPool";
 import { adjustmentRows, adjustmentView, inStop, stopOf, stoppedNow, stopWindows, type StopWindows } from "./commissionStops";
+import { rupeeFields, rupeePartOf } from "./rupeePart";
 
 /* ────────────────────────────────────────────────────────────────────────────
    The CS commission Delta finance pays (the user, 2026-11-03: "CS commission in finance, beside the CRM
@@ -27,7 +28,8 @@ import { adjustmentRows, adjustmentView, inStop, stopOf, stoppedNow, stopWindows
        finance manager pays it before the broker admin and academic head — released as finance's, the reason on it
        (finance_override), and taking it back puts it where it was.
      POST /api/v1/integrations/finance/cs-commission/unapprove { kind, period, recipient_id, by }
-       → back with finance, its credits unreleased — only one finance released
+       → back with finance, its credits unreleased — only one finance released; one paid in rupees that lacks its rupee
+       part gets it (rupee_credits, 2026-12-05)
      POST /api/v1/integrations/finance/cs-commission/split-pool { kind, period, pool_group_id?, method?, recipient_id?, by }
        → { split: [{ group_id, method, pool_total, members, share_each, shares }] } — the period's Senior/Junior pools split as
        the Distribute button splits them: one group, the groups someone is in, or all; only once the period has ended
@@ -424,11 +426,45 @@ export async function handleFinanceCsCommissionUnapprove(req: Request): Promise<
     },
   });
   // Only the credits that approval released go back to accrued.
+  const released = { recipient_id: a.recipientId, method: { $in: METHODS[a.kind] }, is_pool: { $ne: true }, status: "released", released_by_id: FINANCE_ID, released_at: releasedAt };
+  const backIds = (await col("commission_credits").find(released, { projection: { _id: 1 } }).toArray()).map((c: any) => c._id);
   const back = await col("commission_credits").updateMany(
-    { recipient_id: a.recipientId, method: { $in: METHODS[a.kind] }, is_pool: { $ne: true }, status: "released", released_by_id: FINANCE_ID, released_at: releasedAt },
+    released,
     { $set: { status: "accrued", updated_date: now }, $unset: { released_at: "", released_by_id: "", released_by_name: "" } },
   );
-  return ok({ undone: true, overall_status: backTo, credits: back.modifiedCount });
+  const rupees = await stampRupeeParts(backIds, now);
+  return ok({ undone: true, overall_status: backTo, credits: back.modifiedCount, rupee_credits: rupees });
+}
+
+/**
+ * The credits an approval taken back puts back as not paid out get the rupee part they lack (2026-12-05). Credits
+ * released before creditCommission counted rupees (2026-12-04) were passed over by the rupee backfill, which leaves
+ * paid-out credits alone: accrued again without it, what was paid in rupees would be paid in dollars. Worked out as
+ * creditCommission and the backfill do (./rupeePart.ts); the dollars are not touched. A pool's payout has no single
+ * request, so it is left as it is.
+ */
+async function stampRupeeParts(ids: unknown[], now: string): Promise<number> {
+  if (!ids.length) return 0;
+  const credits = (await col("commission_credits").find({
+    _id: { $in: ids as any[] }, status: "accrued", from_pool: { $ne: true }, inr_share: { $exists: false }, transaction_id: { $exists: true, $ne: null },
+  }).toArray()) as any[];
+  const oids = [...new Set(credits.map((c) => String(c.transaction_id)))].map((id) => toObjectId(id)).filter(Boolean);
+  if (!oids.length) return 0;
+  const txs = new Map(((await col("funding_transactions").find({ _id: { $in: oids as any[] } }).toArray()) as any[]).map((t) => [String(t._id), t]));
+  let n = 0;
+  for (const c of credits) {
+    const tx = txs.get(String(c.transaction_id));
+    if (!tx) continue;
+    const base = Number(c.base_amount) || 0;
+    const set = rupeeFields(rupeePartOf(tx), base, Number(c.full_amount) || Math.abs(base), Number(c.percentage) || 0);
+    if (!Object.keys(set).length) continue;
+    const r = await col("commission_credits").updateOne(
+      { _id: c._id, status: "accrued", inr_share: { $exists: false } },
+      { $set: { ...set, rupee_stamped_on_unapprove_at: now } },
+    );
+    n += r.modifiedCount;
+  }
+  return n;
 }
 
 /* ── Counting stopped, and additions / deductions (the user, 2026-11-13 — finance/commissionStops.ts) ── */

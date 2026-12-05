@@ -622,6 +622,36 @@ step("9. What was paid in rupees, in rupees (2026-12-04)");
     && payout?.commission_usd === 16 && payout.commission_inr === 500 && payout.commission_inr_usd === 6, `${show(done)} | ${JSON.stringify(payout)}`);
 }
 
+step("10. An approval taken back: credits paid in rupees get the rupee part they lack (2026-12-05)");
+{
+  // Released by finance before credits counted rupees: the backfill passed them over, being paid out.
+  const at = "2025-12-03T10:00:00.000Z";
+  const txInr = { _id: new ObjectId(), type: "BONUS", status: "APPROVED", amount_currency: "INR", amount_original: 100000, amount_usd: 1000, fx_rate_usd_per_inr: 0.01,
+    payments: [{ method: "INR TRANSFER", amount: 100000, currency: "INR" }] };
+  const txAed = { _id: new ObjectId(), type: "BONUS", status: "APPROVED", amount_currency: "AED", amount_original: 3670, amount_usd: 1000,
+    payments: [{ method: "CARD PAYMENT", amount: 3670, currency: "AED" }] };
+  await db.collection("funding_transactions").insertMany([txInr, txAed]);
+  const paidOut = { status: "released", released_by_id: "delta-finance", released_by_name: "Mona Manager (Delta finance)", released_at: at, base_amount: 1000, full_amount: 1000, percentage: 2 };
+  const inrC = credit(csA, "bonus_with", 20, "2025-11-04", { ...paidOut, transaction_id: String(txInr._id) });
+  const aedC = credit(csA, "bonus_with", 20, "2025-11-05", { ...paidOut, transaction_id: String(txAed._id) });
+  const hadC = credit(csA, "bonus_with", 20, "2025-11-06", { ...paidOut, transaction_id: String(txInr._id), inr_share: 1, base_inr: 99900, commission_inr: 999, commission_inr_usd: 20 });
+  const otherMonth = credit(csA, "bonus_with", 20, "2025-10-06", { ...paidOut, released_at: "2025-11-03T10:00:00.000Z", transaction_id: String(txInr._id) });
+  await db.collection("commission_credits").insertMany([inrC, aedC, hadC, otherMonth]);
+  await approvals.insertOne(approval(csA, "released", { period: "2025-11", released_by_id: "delta-finance", released_by_name: "Mona Manager (Delta finance)", released_at: at, finance_admin_approval_status: "approved" }));
+  r = await unapprove(String(csA._id), "2025-11");
+  const got = async (c: any) => db.collection("commission_credits").findOne({ _id: c._id }) as Promise<any>;
+  const [i, e, h, o] = [await got(inrC), await got(aedC), await got(hadC), await got(otherMonth)];
+  check("taken back: three credits accrued again, one of them stamped", r.status === 200 && r.body.data.undone === true && r.body.data.credits === 3 && r.body.data.rupee_credits === 1, show(r));
+  check("…paid in rupees: 2% of INR 100,000 = INR 2,000, for all its $20 — its dollars as they were",
+    i?.status === "accrued" && i.inr_share === 1 && i.base_inr === 100000 && i.commission_inr === 2000 && i.commission_inr_usd === 20 && i.commission_usd === 20 && !!i.rupee_stamped_on_unapprove_at, JSON.stringify(i));
+  check("…paid in AED: accrued, no rupee part", e?.status === "accrued" && e.inr_share === undefined && e.commission_inr === undefined, JSON.stringify(e));
+  check("…one that had its rupee part keeps it as it was", h?.status === "accrued" && h.commission_inr === 999 && h.base_inr === 99900 && !h.rupee_stamped_on_unapprove_at, JSON.stringify(h));
+  check("…another approval's credit is not touched", o?.status === "released" && o.inr_share === undefined, JSON.stringify(o));
+  r = await list("bonus", "2025-11");
+  check("finance's list now has her rupees apart: INR 2,999 standing for $40 of her $60", row(csA)?.total_usd === 60 && row(csA).total_inr === 2999 && row(csA).total_inr_usd === 40,
+    JSON.stringify({ t: row(csA)?.total_usd, i: row(csA)?.total_inr, u: row(csA)?.total_inr_usd }));
+}
+
 await client.close();
 console.log(`\n${fail ? "\x1b[31m" : "\x1b[32m"}${pass}/${pass + fail} checks passed\x1b[0m`);
 process.exit(fail ? 1 : 0);
