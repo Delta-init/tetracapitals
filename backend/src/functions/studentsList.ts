@@ -3,7 +3,8 @@ import { courseBalancesOf, idsOwingOnCourses } from "../courses/courseBalance";
 import { col } from "../db";
 import { json, error, forbidden, notFound } from "../lib/response";
 import { toObjectId } from "../lib/id";
-import { allOf as and, escapeRe, pageOf, textMatch } from "../lib/paging";
+import { allOf as and, escapeRe, pageOf, textMatch, MAX_ALL, PAGE_SIZES } from "../lib/paging";
+import { serializeMany } from "../lib/id";
 import type { AuthUser } from "../auth/middleware";
 import { FOREX_READERS, buildScopeFilter, getConfiguredScope, getDownlineIds } from "../lib/scope";
 import { isMentorRole } from "../lib/roles";
@@ -289,9 +290,43 @@ async function filters(user: AuthUser, tab: Tab, f: any): Promise<Record<string,
   return out;
 }
 
+/*
+ * The list's order (the user, 2026-12-07: "sorting — every date, and nothing done"): one of these, else newest added.
+ * Dates sort with the empty ones first going up (never called, never attended…) and last going down; ties newest first.
+ * "nothing_done" puts those with nothing since given to their CS (students/touch.ts) first, then everyone else, each
+ * oldest assignment first — the ones waiting longest at the top.
+ */
+const SORTS: Record<string, Record<string, 1 | -1>> = {
+  added_desc: { created_date: -1 }, added_asc: { created_date: 1 },
+  assigned_desc: { assigned_at: -1 }, assigned_asc: { assigned_at: 1 },
+  onboarded_desc: { onboarded_at: -1 }, onboarded_asc: { onboarded_at: 1 },
+  call_desc: { last_call_at: -1 }, call_asc: { last_call_at: 1 },
+  class_desc: { "lms_classes.last_attended_at": -1 }, class_asc: { "lms_classes.last_attended_at": 1 },
+  meeting_desc: { meeting_stage_at: -1 }, meeting_asc: { meeting_stage_at: 1 },
+  name_asc: { full_name: 1 }, name_desc: { full_name: -1 },
+  code_asc: { student_code: 1 }, code_desc: { student_code: -1 },
+};
+const sortOf = (key: unknown) => ({ ...(SORTS[str(key, 30)] ?? SORTS.added_desc), _id: -1 as const });
+
+/** One page in "nothing done, waiting longest" order: the nothing-done ones first, then the rest, each oldest assignment first. */
+async function pageNothingDoneFirst(query: Record<string, any>, body: any) {
+  const all = !!body?.all;
+  const pageSize = all ? MAX_ALL : PAGE_SIZES.includes(Number(body?.pageSize)) ? Number(body.pageSize) : PAGE_SIZES[0]!;
+  const first = and(query, NOTHING_DONE), rest = and(query, SOMETHING_DONE);
+  const [nFirst, nRest] = await Promise.all([col("students").countDocuments(first), col("students").countDocuments(rest)]);
+  const total = nFirst + nRest;
+  const page = all ? 1 : Math.min(Math.max(1, Math.floor(Number(body?.page) || 1)), Math.max(1, Math.ceil(total / pageSize)));
+  const skip = (page - 1) * pageSize;
+  const order = { assigned_at: 1 as const, _id: 1 as const };
+  const fromFirst = skip < nFirst ? await col("students").find(first).sort(order).skip(skip).limit(pageSize).toArray() : [];
+  const left = pageSize - fromFirst.length;
+  const fromRest = left > 0 ? await col("students").find(rest).sort(order).skip(Math.max(0, skip - nFirst)).limit(left).toArray() : [];
+  return { rows: serializeMany([...fromFirst, ...fromRest]), total, page, page_size: all ? total : pageSize, ...(all && total > MAX_ALL ? { truncated: true } : {}) };
+}
+
 /**
  * POST /api/functions/listStudents
- * Body: { tab, page?, pageSize? (25 | 50 | 100), all? (every match, up to 10,000 — export, select all),
+ * Body: { tab, page?, pageSize? (25 | 50 | 100), all? (every match, up to 10,000 — export, select all), sort? (SORTS, or "nothing_done"),
  *         filters?: { search, onlyNew, tag, enrolment, priority, category, meetingStage, clientStage, language, onboarding, classes, followup, course, balance, bonus, from, to, status, team, level, mentor, location } }
  *         (location: "dubai" | "bangalore" — by their team, or with none the location they arrived for;
  *          bonus: "pending" — a bonus not decided yet)
@@ -312,7 +347,7 @@ export async function listStudents(req: Request, user: AuthUser): Promise<Respon
   // Not a student (students/notStudent.ts): never on this page — on Inactive students only.
   const query = and(scope, IS_STUDENT, await tabFilter(user, tab), ...(takesFilters ? await filters(user, tab, body?.filters) : []));
 
-  const result = await pageOf("students", query, { created_date: -1, _id: -1 }, body);
+  const result = str(body?.sort, 30) === "nothing_done" ? await pageNothingDoneFirst(query, body) : await pageOf("students", query, sortOf(body?.sort), body);
   const balances = await courseBalancesOf(result.rows.map((r: any) => String(r.id)));
   for (const r of result.rows as any[]) r.course_balances = balances.get(String(r.id)) ?? [];
   // Dubai / Bangalore for each row, the way the Location filter counts it — the page badges Bangalore by the team.

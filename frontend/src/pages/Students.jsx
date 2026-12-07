@@ -16,7 +16,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { courseLabel, studentCourses, studentBalance, balanceText, courseBalanceText } from '@/components/utils/studentProducts';
 import { TablePagination, useUrlPage } from '@/components/common/TablePagination';
 import { useUrlState } from '@/components/utils/urlState';
-import { ActiveChips, ColumnHead, DateFilter, FiltersButton, FiltersPanel, QuickViews, SavedViews, TouchTag, isOn, listOf, presetRange } from '@/components/students/StudentFilterBar';
+import { ActiveChips, ColumnHead, DateFilter, FiltersButton, FiltersPanel, QuickViews, SavedViews, SortHead, SortMenu, TouchTag, isOn, listOf, presetRange } from '@/components/students/StudentFilterBar';
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -175,6 +175,8 @@ export default function Students() {
   const [filterTouch, setFilterTouch] = useUrlState('touch');
   const [filterMissing, setFilterMissing] = useUrlState('missing');
   const [filtersOpen, setFiltersOpen] = useState(false);
+  // The list's order (2026-12-07): newest added unless picked.
+  const [sortKey, setSortKey] = useUrlState('sort', 'added_desc');
   // The custom dates as days (yyyy-mm-dd) in the address, Dates here.
   const [fromParam, setFromParam] = useUrlState('from', '');
   const [toParam, setToParam] = useUrlState('to', '');
@@ -230,7 +232,7 @@ export default function Students() {
   const filtersKey = JSON.stringify(listFilters);
   // A new tab, search or filter starts at page 1 with nothing ticked — not the first time the list is known (the user
   // loading, or the address's own page coming back), which would throw away the page the address asked for.
-  const listKey = `${serverTab}|${filtersKey}`;
+  const listKey = `${serverTab}|${filtersKey}|${sortKey}`;
   const lastListKey = useRef(null);
   useEffect(() => {
     const before = lastListKey.current;
@@ -242,8 +244,8 @@ export default function Students() {
   }, [listKey]);
 
   const { data: list, isLoading: listLoading, isFetching: listFetching } = useQuery({
-    queryKey: ['students', 'page', serverTab, page, pageSize, filtersKey],
-    queryFn: async () => (await base44.functions.invoke('listStudents', { tab: serverTab, page, pageSize, filters: listFilters })).data,
+    queryKey: ['students', 'page', serverTab, page, pageSize, filtersKey, sortKey],
+    queryFn: async () => (await base44.functions.invoke('listStudents', { tab: serverTab, page, pageSize, filters: listFilters, sort: sortKey })).data,
     enabled: !!serverTab,
     // Keep this tab's rows on screen while the next page loads (not another tab's).
     placeholderData: (prev, prevQuery) => (prevQuery?.queryKey?.[2] === serverTab ? prev : undefined),
@@ -302,7 +304,7 @@ export default function Students() {
 
   // Everyone matching the tab and filters (export, "select all") — up to 10,000.
   const fetchAllMatching = async () => {
-    const d = (await base44.functions.invoke('listStudents', { tab: serverTab, all: true, filters: listFilters })).data;
+    const d = (await base44.functions.invoke('listStudents', { tab: serverTab, all: true, filters: listFilters, sort: sortKey })).data;
     if (d?.truncated) toast.warning(`Only the first ${d.rows.length.toLocaleString()} of ${d.total.toLocaleString()} — narrow the filters`);
     return d?.rows || [];
   };
@@ -801,6 +803,7 @@ export default function Students() {
               <DateFilter field={dateField} onField={setDateField} range={filterDateRange} onRange={setFilterDateRange}
                 from={customDateFrom} to={customDateTo} onFrom={setCustomDateFrom} onTo={setCustomDateTo} />
               <FiltersButton count={filterDefs.filter(isOn).length} onClick={() => setFiltersOpen(true)} />
+              <SortMenu value={sortKey} onChange={setSortKey} />
               <SavedViews />
             </div>
             <QuickViews views={quickViews} />
@@ -847,8 +850,8 @@ export default function Students() {
                   <Table>
                     <TableHeader>
                       <TableRow className="bg-gray-50">
-                        <TableHead className="font-semibold">Student Code</TableHead>
-                        <TableHead className="font-semibold">Student</TableHead>
+                        <TableHead className="font-semibold"><SortHead label="Student Code" field="code" value={sortKey} onChange={setSortKey} firstDir="asc" /></TableHead>
+                        <TableHead className="font-semibold"><SortHead label="Student" field="name" value={sortKey} onChange={setSortKey} firstDir="asc" /></TableHead>
                         <TableHead className="font-semibold">Phone</TableHead>
                         <TableHead className="font-semibold">MT5</TableHead>
                         <TableHead className="font-semibold"><ColumnHead label="CS" def={defByKey.cs} facet={facets.mentor} /></TableHead>
@@ -861,7 +864,7 @@ export default function Students() {
                         <TableHead className="font-semibold"><ColumnHead label="Onboarded" def={defByKey.onboarding} /></TableHead>
                       <TableHead className="font-semibold"><ColumnHead label="Classes" def={defByKey.classes} /></TableHead>
                         <TableHead className="font-semibold">Tags</TableHead>
-                        <TableHead className="font-semibold">Created</TableHead>
+                        <TableHead className="font-semibold"><SortHead label="Created" field="added" value={sortKey} onChange={setSortKey} firstDir="desc" /></TableHead>
                         <TableHead className="font-semibold text-right">Actions</TableHead>
                       </TableRow>
                     </TableHeader>
@@ -952,8 +955,8 @@ export default function Students() {
                 <Table>
                   <TableHeader>
                     <TableRow className="bg-gray-50">
-                      <TableHead className="font-semibold">Student Code</TableHead>
-                      <TableHead className="font-semibold">Student</TableHead>
+                      <TableHead className="font-semibold"><SortHead label="Student Code" field="code" value={sortKey} onChange={setSortKey} firstDir="asc" /></TableHead>
+                      <TableHead className="font-semibold"><SortHead label="Student" field="name" value={sortKey} onChange={setSortKey} firstDir="asc" /></TableHead>
                       <TableHead className="font-semibold">Phone</TableHead>
                       <TableHead className="font-semibold">MT5</TableHead>
                       <TableHead className="font-semibold"><ColumnHead label="CS" def={defByKey.cs} facet={facets.mentor} /></TableHead>
@@ -966,7 +969,7 @@ export default function Students() {
                       <TableHead className="font-semibold"><ColumnHead label="Onboarded" def={defByKey.onboarding} /></TableHead>
                       <TableHead className="font-semibold"><ColumnHead label="Classes" def={defByKey.classes} /></TableHead>
                       <TableHead className="font-semibold">Tags</TableHead>
-                      <TableHead className="font-semibold">Created</TableHead>
+                      <TableHead className="font-semibold"><SortHead label="Created" field="added" value={sortKey} onChange={setSortKey} firstDir="desc" /></TableHead>
                       <TableHead className="font-semibold text-right">Actions</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -1077,8 +1080,8 @@ export default function Students() {
                           />
                         </TableHead>
                       )}
-                      <TableHead className="font-semibold">Student Code</TableHead>
-                      <TableHead className="font-semibold">Student</TableHead>
+                      <TableHead className="font-semibold"><SortHead label="Student Code" field="code" value={sortKey} onChange={setSortKey} firstDir="asc" /></TableHead>
+                      <TableHead className="font-semibold"><SortHead label="Student" field="name" value={sortKey} onChange={setSortKey} firstDir="asc" /></TableHead>
                       <TableHead className="font-semibold">Phone</TableHead>
                       <TableHead className="font-semibold">MT5</TableHead>
                       <TableHead className="font-semibold"><ColumnHead label="CS" def={defByKey.cs} facet={facets.mentor} /></TableHead>
@@ -1091,7 +1094,7 @@ export default function Students() {
                       <TableHead className="font-semibold"><ColumnHead label="Onboarded" def={defByKey.onboarding} /></TableHead>
                       <TableHead className="font-semibold"><ColumnHead label="Classes" def={defByKey.classes} /></TableHead>
                       <TableHead className="font-semibold">Tags</TableHead>
-                      <TableHead className="font-semibold">Created</TableHead>
+                      <TableHead className="font-semibold"><SortHead label="Created" field="added" value={sortKey} onChange={setSortKey} firstDir="desc" /></TableHead>
                       <TableHead className="font-semibold text-right">Actions</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -1192,8 +1195,8 @@ export default function Students() {
               <Table>
                 <TableHeader>
                   <TableRow className="bg-gray-50">
-                    <TableHead className="font-semibold">Student Code</TableHead>
-                    <TableHead className="font-semibold">Student</TableHead>
+                    <TableHead className="font-semibold"><SortHead label="Student Code" field="code" value={sortKey} onChange={setSortKey} firstDir="asc" /></TableHead>
+                    <TableHead className="font-semibold"><SortHead label="Student" field="name" value={sortKey} onChange={setSortKey} firstDir="asc" /></TableHead>
                     <TableHead className="font-semibold">Phone</TableHead>
                     <TableHead className="font-semibold">MT5</TableHead>
                       <TableHead className="font-semibold"><ColumnHead label="Course" def={defByKey.course} /></TableHead>
@@ -1204,7 +1207,7 @@ export default function Students() {
                     <TableHead className="font-semibold"><ColumnHead label="Onboarded" def={defByKey.onboarding} /></TableHead>
                       <TableHead className="font-semibold"><ColumnHead label="Classes" def={defByKey.classes} /></TableHead>
                     <TableHead className="font-semibold">Tags</TableHead>
-                    <TableHead className="font-semibold">Created</TableHead>
+                    <TableHead className="font-semibold"><SortHead label="Created" field="added" value={sortKey} onChange={setSortKey} firstDir="desc" /></TableHead>
                     <TableHead className="font-semibold text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -1302,8 +1305,8 @@ export default function Students() {
             <Table>
               <TableHeader>
                 <TableRow className="bg-gray-50">
-                  <TableHead className="font-semibold">Student Code</TableHead>
-                  <TableHead className="font-semibold">Student</TableHead>
+                  <TableHead className="font-semibold"><SortHead label="Student Code" field="code" value={sortKey} onChange={setSortKey} firstDir="asc" /></TableHead>
+                  <TableHead className="font-semibold"><SortHead label="Student" field="name" value={sortKey} onChange={setSortKey} firstDir="asc" /></TableHead>
                   <TableHead className="font-semibold">Phone</TableHead>
                   <TableHead className="font-semibold">MT5</TableHead>
                   <TableHead className="font-semibold"><ColumnHead label="CS" def={defByKey.cs} facet={facets.mentor} /></TableHead>
@@ -1316,7 +1319,7 @@ export default function Students() {
                   <TableHead className="font-semibold"><ColumnHead label="Onboarded" def={defByKey.onboarding} /></TableHead>
                       <TableHead className="font-semibold"><ColumnHead label="Classes" def={defByKey.classes} /></TableHead>
                   <TableHead className="font-semibold">Tags</TableHead>
-                  <TableHead className="font-semibold">Created</TableHead>
+                  <TableHead className="font-semibold"><SortHead label="Created" field="added" value={sortKey} onChange={setSortKey} firstDir="desc" /></TableHead>
                   <TableHead className="font-semibold text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>

@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { format } from 'date-fns';
-import { Bookmark, CalendarDays, Check, ChevronDown, Filter, Search, SlidersHorizontal, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, Bookmark, CalendarDays, Check, ChevronDown, Filter, Search, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -334,5 +334,50 @@ export function TouchTag({ student, className = '' }) {
         all ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-amber-200 bg-amber-50 text-amber-800', className)}>
       {all ? 'Nothing done' : missing.map((m) => m.label).join(' · ')} · {days} d
     </span>
+  );
+}
+
+/* The list's order (2026-12-07: "sorting — every date, and nothing done"), kept in the address as ?sort=. */
+export const SORTS = [
+  ['added_desc', 'Newest added'], ['added_asc', 'Oldest added'],
+  ['assigned_desc', 'Newest given to CS'], ['assigned_asc', 'Oldest given to CS'],
+  ['onboarded_desc', 'Newest onboarded'], ['onboarded_asc', 'Oldest onboarded'],
+  ['call_desc', 'Last call — most recent'], ['call_asc', 'Last call — longest ago (never first)'],
+  ['class_desc', 'Last class — most recent'], ['class_asc', 'Last class — longest ago (never first)'],
+  ['meeting_desc', 'Last meeting — most recent'], ['meeting_asc', 'Last meeting — longest ago (never first)'],
+  ['nothing_done', 'Nothing done — waiting longest first'],
+  ['name_asc', 'Name A–Z'], ['name_desc', 'Name Z–A'], ['code_asc', 'Student code ↑'], ['code_desc', 'Student code ↓'],
+];
+
+export function SortMenu({ value, onChange }) {
+  const label = SORTS.find(([k]) => k === value)?.[1] ?? 'Newest added';
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button variant="outline" className={cn('gap-2', value && value !== 'added_desc' && 'border-blue-600 text-blue-700')}>
+          <ArrowUpDown className="h-4 w-4" /><span className="truncate">Sort: {label}</span><ChevronDown className="h-4 w-4 opacity-60" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-72 p-1">
+        {SORTS.map(([k, l]) => (
+          <button key={k} type="button" onClick={() => onChange(k)}
+            className={cn('flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-sm hover:bg-slate-50', (value || 'added_desc') === k && 'bg-blue-50 font-medium text-blue-800')}>
+            {l}{(value || 'added_desc') === k && <Check className="h-3.5 w-3.5" />}
+          </button>
+        ))}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** A header that sorts the list by `field` (added, name, code): click for one way, again for the other. */
+export function SortHead({ label, field, value, onChange, firstDir = 'asc' }) {
+  const asc = value === `${field}_asc`, desc = value === `${field}_desc`;
+  const next = asc ? `${field}_desc` : desc ? `${field}_asc` : `${field}_${firstDir}`;
+  const Icon = asc ? ArrowUp : desc ? ArrowDown : ArrowUpDown;
+  return (
+    <button type="button" onClick={(e) => { e.stopPropagation(); onChange(next); }} className={cn('inline-flex items-center gap-1 hover:text-slate-900', (asc || desc) && 'text-blue-700')}>
+      {label}<Icon className={cn('h-3.5 w-3.5', !(asc || desc) && 'text-slate-400')} />
+    </button>
   );
 }
