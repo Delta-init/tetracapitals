@@ -17,7 +17,7 @@ export MONGO_URI="mongodb://127.0.0.1:$MONGO_PORT" MONGO_DB="commission_cs_commi
   FINANCE_S2S_SECRET="cs-commission-finance-e2e-decision-secret-0123456789" \
   FINANCE_API_URL="http://127.0.0.1:$FINANCE_PORT" FINANCE_CLIENT_ID="tetra-commission-e2e" \
   FINANCE_INTEGRATION_SECRET="cs-commission-finance-e2e-inbound-secret-0123456789" FINANCE_ORG_ID="64b000000000000000000042" \
-  ROOT_ERP_API_URL="" ROOT_ERP_SECRET="" SMTP_HOST="" SMTP_USER="" SMTP_PASS="" ANTHROPIC_API_KEY=""
+  ROOT_ERP_API_URL="" ROOT_ERP_SECRET="cs-commission-finance-e2e-root-secret-0123456789" SMTP_HOST="" SMTP_USER="" SMTP_PASS="" ANTHROPIC_API_KEY=""
 cd "$HERE"
 bun --no-env-file src/index.ts > "$WORK/api.log" 2>&1 &
 for _ in $(seq 1 60); do curl -sf "http://127.0.0.1:$API_PORT/health" >/dev/null 2>&1 && break; sleep 0.25; done

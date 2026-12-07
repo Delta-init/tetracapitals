@@ -68,6 +68,7 @@ import { getMyKpis, getTeamKpis, getMentorKpis, requestKpiCorrection } from "./m
 import { getPendingMeetingOutcomes, getMeetingOutcomeOptions, saveMeetingOutcome, getStudentMeetingOutcomes, getMeetingsDone, getMeetingsReport, getStudentMeetings, getPaymentMeetings } from "./meetingOutcomes";
 import { getMeetingCommissions } from "./meetingCommissions";
 import { getLoyaltyCommissionRules, saveLoyaltyCommissionRule, deleteLoyaltyCommissionRule } from "./loyaltyCommission";
+import { getCommissionPlanSummary } from "./commissionPlanSummary";
 import { getVoiceRecordings, saveVoiceRecording, deleteVoiceRecording } from "./voiceRecordings";
 import { getCsTvExtras, addCsTvExtra, removeCsTvExtra } from "./csTvExtras";
 import { getCsTvLink } from "./csTv";
@@ -281,6 +282,8 @@ const AUTHED: Record<string, AuthedHandler> = {
   getLoyaltyCommissionRules,
   saveLoyaltyCommissionRule,
   deleteLoyaltyCommissionRule,
+  // The plans as they pay — Commission Plans' "How it pays" cards (2026-12-07)
+  getCommissionPlanSummary,
   getPaymentMeetings,
   getMeetingsReport,
   getStudentMeetings,

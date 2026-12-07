@@ -18,6 +18,7 @@ import { lmsConfigured, LmsError } from "../lib/lms";
 import { instructorReviewList, reviewTrouble } from "../functions/instructorReviews";
 import { csTvPayments } from "../functions/csTv";
 import { addExtra, addTvPerson, listExtras, removeExtra, removeTvPerson, updateExtra } from "../functions/csTvExtras";
+import { commissionPlanSummary } from "../functions/commissionPlanSummary";
 
 /* ────────────────────────────────────────────────────────────────────────────
    /api/v1/service/*   — the Root portal asking about roles and people.
@@ -213,6 +214,10 @@ export async function handlePortalService(req: Request, path: string): Promise<R
       throw err;
     }
   }
+  /* GET /commission-plans — every commission plan as it pays (who gets each position, the meeting mentor's share, the
+     pool), the staff on each and the courses' loyalty rows (functions/commissionPlanSummary.ts) — Root's Commission
+     plans → CS Portal tab (2026-12-07). Read only; names and roles, no emails. */
+  if (path === "/commission-plans" && req.method === "GET") return ok(await commissionPlanSummary());
   /* GET /mentor-report/details?kind&from&to[&mentorId&programId] — the rows behind one number (2026-10-27). */
   if (path === "/mentor-report/details" && req.method === "GET") {
     const r = await mentorReportDetail(null, Object.fromEntries(url.searchParams.entries()));

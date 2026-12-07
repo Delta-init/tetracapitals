@@ -13,6 +13,7 @@ import { Plus, Pencil, Trash2, Layers, ShieldAlert, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { getEffectiveUser } from '@/components/utils/ImpersonationContext';
 import LoyaltyCommissionCard from '@/components/commission/LoyaltyCommissionCard';
+import PlanHowItPaysCard, { PLAN_SUMMARY_KEY } from '@/components/commission/PlanHowItPaysCard';
 
 // Each method has its OWN list of positions (level 1 = the staff who submits;
 // each next level is the person up the Up Head chain). Deposit positions can be
@@ -92,6 +93,7 @@ export default function CommissionPlans() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['commission-plans'] });
+      queryClient.invalidateQueries({ queryKey: PLAN_SUMMARY_KEY });
       toast.success(editing?.id ? 'Plan updated' : 'Plan created');
       setEditing(null);
     },
@@ -100,7 +102,7 @@ export default function CommissionPlans() {
 
   const deleteMutation = useMutation({
     mutationFn: (id) => base44.entities.CommissionPlan.delete(id),
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['commission-plans'] }); toast.success('Plan deleted'); },
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['commission-plans'] }); queryClient.invalidateQueries({ queryKey: PLAN_SUMMARY_KEY }); toast.success('Plan deleted'); },
     onError: (e) => toast.error(e?.message || 'Delete failed'),
   });
 
@@ -187,6 +189,9 @@ export default function CommissionPlans() {
             </div>
           </CardContent>
         </Card>
+
+        {/* Each plan as it pays — who gets each position, the meeting mentor, the staff on it (2026-12-07). */}
+        <PlanHowItPaysCard />
 
         {/* A course's own people and % on every payment for it, on top of the plans (2026-12-05). */}
         <LoyaltyCommissionCard />

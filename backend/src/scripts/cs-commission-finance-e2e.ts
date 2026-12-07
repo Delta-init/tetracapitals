@@ -770,6 +770,49 @@ step("11. Loyalty commission: a course's own people and % on every payment for i
   check("a row removed: what it credited stays — Vic's three", r.status === 200 && (await db.collection("commission_credits").countDocuments({ loyalty_rule_id: vicRule?.id })) === 3, show(r));
 }
 
+step("12. How each plan pays — Commission Plans' cards and Root's CS Portal tab (2026-12-07)");
+{
+  const fn = (name: string, body: Record<string, unknown>, token: string) => call("POST", `/api/functions/${name}`, body, { authorization: `Bearer ${token}` });
+  const rows = [{ label: "CS", percentage: 2 }, { label: "CS Manager", percentage: 1 }, { label: "Junior", percentage: 1, pool: true }, { label: "Senior", percentage: 1, pool: true }, { label: "Chief", percentage: 4 }];
+  const rolePlan = {
+    _id: new ObjectId(), name: "Role plan", active: true, meeting_mentor_pct: null, bonus_with_levels: rows, bonus_without_levels: rows,
+    deposit_levels: [{ label: "CS", percentage: 0 }, { label: "CS Manager", percentage: 0 }, { label: "Junior", percentage: 0, pool: true }, { label: "Senior", percentage: 0, pool: true }, { label: "Chief", percentage: 5 }],
+  };
+  await db.collection("commission_plans").insertOne(rolePlan as any);
+  const rita = person("Staff Rita", "cs", { commission_plan_id: String(rolePlan._id) });
+  const left = person("Gone Gwen", "cs", { commission_plan_id: String(rolePlan._id), status: "inactive" });
+  await db.collection("users").insertMany([rita, left]);
+  const ada: any = await db.collection("users").findOne({ email: "admin.ada@e2e-csc.test" });
+  const cleo: any = await db.collection("users").findOne({ email: "staff.cleo@e2e-csc.test" });
+  const adaToken = await login(ada), cleoToken = await login(cleo);
+
+  let r = await fn("getCommissionPlanSummary", {}, adaToken);
+  const planNamed = (res: Res, name: string) => (res.body?.plans ?? res.body?.data?.plans ?? []).find((p: any) => p.name === name);
+  const said = (p: any) => p?.methods.map((m: any) => `${m.label}: ${m.rows.map((x: any) => `${x.position} ${x.pct} ${x.kind}`).join(", ")} = ${m.total}${m.nothing.length ? ` (nothing: ${m.nothing.join("/")})` : ""}`).join(" | ");
+  check("a CS can't read it; an Admin can", (await fn("getCommissionPlanSummary", {}, cleoToken)).status === 403 && r.status === 200, show(r));
+  let role = planNamed(r, "Role plan");
+  check("a plan by role: with and without bonus one table — CS, CS Manager, the meeting mentor's 2% instead of Junior + Senior, Chief — 9%; deposit only the Chief's 5%",
+    said(role) === "With Bonus · Without Bonus: CS 2 raiser, CS Manager 1 role, Meeting mentor 2 meeting, Chief 4 role = 9 | Deposit: Chief 5 role = 5 (nothing: CS/CS Manager/Junior/Senior)"
+    && role.by_role === true && /Instead of Junior 1% \+ Senior 1%/.test(role.methods[0].rows[2].note) && /Chief's own meeting adds nothing/.test(role.methods[0].rows[2].note), said(role));
+  check("…its staff: Rita on it, one who left counted apart", role?.people.map((p: any) => `${p.name} ${p.role_label}`).join() === "Staff Rita CS" && role.inactive_people === 1, JSON.stringify(role?.people));
+  const stepPlan = planNamed(r, "Step plan");
+  check("a plan by position: Level 1 who raised it, Level 2 their Up Head; the methods it sets nothing for pay nobody",
+    said(stepPlan) === "With Bonus: Level 1 2 raiser, Level 2 1 uphead = 3 | Without Bonus:  = 0 | Deposit:  = 0" && stepPlan.by_role === false
+    && stepPlan.methods[0].rows[1].who === "Their Up Head" && stepPlan.people.some((p: any) => p.name === "Staff Una"), said(stepPlan));
+  check("the loyalty rows come with it: Tony 1% on MSNR", (r.body?.loyalty ?? []).some((l: any) => l.course === "MSNR" && l.name === "Mentor Tony" && l.pct === 1 && l.active), JSON.stringify(r.body?.loyalty));
+  await db.collection("commission_plans").updateOne({ _id: rolePlan._id }, { $set: { meeting_mentor_pct: 3 } });
+  r = await fn("getCommissionPlanSummary", {}, adaToken);
+  role = planNamed(r, "Role plan");
+  check("the plan's own meeting mentor % (3) shown, and in the total (10%)", role?.methods[0].rows[2].pct === 3 && role.methods[0].total === 10 && role.meeting_mentor_pct === 3, said(role));
+
+  const asRoot = (secret: string) => call("GET", "/api/v1/service/commission-plans", undefined, { "x-portal-secret": secret });
+  const bad = await asRoot("not-the-secret");
+  r = await asRoot(process.env.ROOT_ERP_SECRET ?? "");
+  check("Root's service route: a wrong secret refused; the right one the same plans and loyalty, names and roles but no emails",
+    bad.status === 401 && r.status === 200 && r.body?.success === true && planNamed(r, "Role plan")?.methods[0].total === 10
+    && (r.body.data.loyalty ?? []).some((l: any) => l.name === "Mentor Tony") && !/@/.test(JSON.stringify(r.body.data)), `${bad.status} ${show(r)}`);
+}
+
 await client.close();
 console.log(`\n${fail ? "\x1b[31m" : "\x1b[32m"}${pass}/${pass + fail} checks passed\x1b[0m`);
 process.exit(fail ? 1 : 0);
