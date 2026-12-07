@@ -2,41 +2,46 @@ import { col } from "../db";
 import { toObjectId } from "../lib/id";
 
 /* ────────────────────────────────────────────────────────────────────────────
-   When a student was last touched (the user, 2026-12-07: "students not touched — no call, no message, nothing after
-   they get the latest CS").
+   Whether anything has happened with a student since their CS got them (the user, 2026-12-07: "nothing done means
+   calls not happened yet, or classes not attended, or any meeting not done — only calls, classes and meetings").
 
-   `last_touched_at` on the student: the latest of a call with them (3CX, either way, answered or not), a WhatsApp
-   message sent to them, a follow-up logged or updated, or an action on them by a person (onboarded, priority, tag,
-   LMS ticket or access, course upgrade, payment link, details). The Students page compares it with `assigned_at` —
-   nothing since their CS got them is "untouched". Only ever moved forward ($max), so a late or repeated event never
-   takes it back. scripts/last-touched-backfill.ts fills it in for what happened before it was kept.
-
-   Never throws: what was done matters more than the note that it was.
+   Three things count, each against `assigned_at`:
+     a call     `last_call_at` — the last ANSWERED 3CX call with them, either way (kept here, from students/calls.ts);
+     a class    `lms_classes.last_attended_at` — the last LMS class they attended (the hourly LMS check);
+     a meeting  `meeting_stage_at` — when the mentor filled in their latest meeting's outcome (students/meetingOutcomes.ts).
+   "Nothing done" = none of the three since then. WhatsApp, follow-ups and changes to the student do not count.
+   scripts/last-call-backfill.ts fills `last_call_at` in for the calls before it was kept.
 ──────────────────────────────────────────────────────────────────────────── */
 
-/** History lines that are a person doing something with the student (students/history.ts). */
-export const TOUCH_HISTORY_TYPES = new Set([
-  "onboarding_changed", "priority_changed", "tag_changed", "lms_ticket", "lms_access", "lms_enrolment",
-  "course_upgrade", "payment_link", "details_changed", "level_changed",
-]);
-
-/** Marks each student touched at `at` (an ISO time), or later if they already were. */
-export async function touchStudents(touches: { id: unknown; at?: string }[]): Promise<void> {
+/** Marks each student's last answered call at `at` (an ISO time), or later if there already was one. Never throws. */
+export async function noteAnsweredCalls(calls: { id: unknown; at?: string }[]): Promise<void> {
   try {
     const latest = new Map<string, string>();
-    for (const t of touches) {
-      const id = String(t.id ?? "");
-      if (!id) continue;
-      const at = t.at && !Number.isNaN(Date.parse(t.at)) ? new Date(t.at).toISOString() : new Date().toISOString();
+    for (const c of calls) {
+      const id = String(c.id ?? "");
+      if (!id || !c.at || Number.isNaN(Date.parse(c.at))) continue;
+      const at = new Date(c.at).toISOString();
       if ((latest.get(id) ?? "") < at) latest.set(id, at);
     }
-    if (!latest.size) return;
     const ops = [...latest.entries()].flatMap(([id, at]) => {
       const oid = toObjectId(id);
-      return oid ? [{ updateOne: { filter: { _id: oid }, update: { $max: { last_touched_at: at } } } }] : [];
+      return oid ? [{ updateOne: { filter: { _id: oid }, update: { $max: { last_call_at: at } } } }] : [];
     });
     if (ops.length) await col("students").bulkWrite(ops as any, { ordered: false });
   } catch (err) {
-    console.error("[student touch] could not record", err);
+    console.error("[student calls] could not note the last call", err);
   }
 }
+
+/** The three, as Mongo: nothing of that kind since they were given to their CS (or ever). */
+const notSince = (path: string) => ({
+  $or: [{ [path]: { $in: [null, ""] } }, { $expr: { $lt: [{ $ifNull: [`$${path}`, ""] }, { $ifNull: ["$assigned_at", ""] }] } }],
+});
+export const MISSING: Record<"call" | "class" | "meeting", Record<string, any>> = {
+  call: notSince("last_call_at"),
+  class: notSince("lms_classes.last_attended_at"),
+  meeting: notSince("meeting_stage_at"),
+};
+/** Nothing done: no call, no class and no meeting since given to their CS. */
+export const NOTHING_DONE = { $and: [MISSING.call, MISSING.class, MISSING.meeting] };
+export const SOMETHING_DONE = { $nor: [NOTHING_DONE] };

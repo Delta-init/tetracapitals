@@ -171,8 +171,9 @@ export default function Students() {
   const [filterDateRange, setFilterDateRange] = useUrlState('range');
   // Which date the date filter is on (2026-12-07): added (as before), given to the CS, onboarded, last touched.
   const [dateField, setDateField] = useUrlState('date_field', 'added');
-  // Touched since their CS got them, or not (2026-12-07).
+  // Since given to their CS (2026-12-07): nothing done — no call, class or meeting — or something; and which are missing.
   const [filterTouch, setFilterTouch] = useUrlState('touch');
+  const [filterMissing, setFilterMissing] = useUrlState('missing');
   const [filtersOpen, setFiltersOpen] = useState(false);
   // The custom dates as days (yyyy-mm-dd) in the address, Dates here.
   const [fromParam, setFromParam] = useUrlState('from', '');
@@ -221,11 +222,11 @@ export default function Students() {
   const multi = (v) => listOf(v);
   const listFilters = useMemo(() => ({
     search: debouncedSearch, onlyNew, tag: multi(filterTag), enrolment: filterEnrolment, priority: multi(filterPriority), category: filterCategory, meetingStage: multi(filterMeetingStage), clientStage: filterClientStage, language: multi(filterLanguage), onboarding: filterOnboarding, classes: filterClasses, followup: filterFollowup,
-    course: multi(filterCourse), balance: filterBalance, bonus: filterBonus, dateField, touch: filterTouch,
+    course: multi(filterCourse), balance: filterBalance, bonus: filterBonus, dateField, touch: filterTouch, missing: multi(filterMissing),
     birthday: filterBirthday, bday_from: bdayFrom, bday_to: bdayTo,
     from: dateRange ? new Date(dateRange.from).toISOString() : '', to: dateRange ? new Date(dateRange.to).toISOString() : '',
     status: filterStatus, team: multi(filterTeam), level: filterLevel, mentor: multi(filterMentor), location: filterLocation,
-  }), [debouncedSearch, onlyNew, filterTag, filterEnrolment, filterPriority, filterCategory, filterMeetingStage, filterClientStage, filterLanguage, filterOnboarding, filterClasses, filterFollowup, filterCourse, filterBalance, filterBonus, dateField, filterTouch, filterBirthday, bdayFrom, bdayTo, dateRange, filterStatus, filterTeam, filterLevel, filterMentor, filterLocation]);
+  }), [debouncedSearch, onlyNew, filterTag, filterEnrolment, filterPriority, filterCategory, filterMeetingStage, filterClientStage, filterLanguage, filterOnboarding, filterClasses, filterFollowup, filterCourse, filterBalance, filterBonus, dateField, filterTouch, filterMissing, filterBirthday, bdayFrom, bdayTo, dateRange, filterStatus, filterTeam, filterLevel, filterMentor, filterLocation]);
   const filtersKey = JSON.stringify(listFilters);
   // A new tab, search or filter starts at page 1 with nothing ticked — not the first time the list is known (the user
   // loading, or the address's own page coming back), which would throw away the page the address asked for.
@@ -252,7 +253,7 @@ export default function Students() {
   const { data: facetData } = useQuery({
     queryKey: ['students', 'facets', serverTab, filtersKey],
     queryFn: async () => {
-      try { return (await base44.functions.invoke('getStudentFacets', { tab: serverTab, filters: listFilters, fields: ['mentor', 'team', 'language', 'priority', 'meetingStage', 'touch'] })).data; }
+      try { return (await base44.functions.invoke('getStudentFacets', { tab: serverTab, filters: listFilters, fields: ['mentor', 'team', 'language', 'priority', 'meetingStage', 'touch', 'missing'] })).data; }
       catch { return null; }
     },
     enabled: !!serverTab,
@@ -637,7 +638,8 @@ export default function Students() {
     { key: 'client_stage', group: 'Follow-up and contact', label: 'Client stage', value: filterClientStage, set: setFilterClientStage,
       options: [...FOLLOWUP_STAGES.map((x) => ({ value: x, label: x })), { value: 'New', label: 'New (not called yet)' }, { value: 'Contacted', label: 'Contacted (old stage)' }, { value: 'none', label: 'No follow-up' }] },
     { key: 'followup', group: 'Follow-up and contact', label: 'Follow-up today', value: filterFollowup, set: setFilterFollowup, options: opt([['due_not_called', 'Due · not called yet'], ['not_called_today', 'Not called today'], ['called_today', 'Called today']]) },
-    { key: 'touch', group: 'Follow-up and contact', label: 'Since given to their CS', value: filterTouch, set: setFilterTouch, options: opt([['untouched', 'Nothing done yet'], ['touched', 'Touched']]) },
+    { key: 'touch', group: 'Since given to their CS', label: 'Nothing done (no call, class or meeting)', value: filterTouch, set: setFilterTouch, options: opt([['untouched', 'Nothing done'], ['touched', 'Something done']]) },
+    { key: 'missing', group: 'Since given to their CS', label: 'Not yet', multi: true, facet: 'missing', value: filterMissing, set: setFilterMissing, options: opt([['call', 'No call yet'], ['class', 'No class yet'], ['meeting', 'No meeting yet']]) },
   ].filter((d) => d.show !== false);
   const defByKey = Object.fromEntries(filterDefs.map((d) => [d.key, d]));
   const dateOn = filterDateRange && filterDateRange !== 'all';
@@ -646,10 +648,15 @@ export default function Students() {
     setFilterDateRange('all'); setFromParam(''); setToParam(''); setDateField('added'); setBdayFrom(''); setBdayTo(''); setOnlyNew(false);
   };
   const touchCount = (facets.touch || []).find((f) => f.key === 'untouched')?.count;
+  const missingCount = (k) => (facets.missing || []).find((f) => f.key === k)?.count;
+  const missingList = listOf(filterMissing);
+  const toggleMissing = (k) => setFilterMissing((prev) => { const l = listOf(prev); return (l.includes(k) ? l.filter((x) => x !== k) : [...l, k]).join(',') || 'all'; });
   const quick = (key, label, on, apply, off, count) => ({ key, label, count, active: on, onClick: () => (on ? off() : apply()) });
   const quickViews = [
     quick('untouched', 'Nothing done since given to CS', filterTouch === 'untouched', () => setFilterTouch('untouched'), () => setFilterTouch('all'), touchCount),
-    quick('no_class', 'No class attended', filterClasses === 'none_attended', () => setFilterClasses('none_attended'), () => setFilterClasses('all')),
+    quick('no_call', 'No call yet', missingList.includes('call'), () => toggleMissing('call'), () => toggleMissing('call'), missingCount('call')),
+    quick('no_class', 'No class yet', missingList.includes('class'), () => toggleMissing('class'), () => toggleMissing('class'), missingCount('class')),
+    quick('no_meeting', 'No meeting yet', missingList.includes('meeting'), () => toggleMissing('meeting'), () => toggleMissing('meeting'), missingCount('meeting')),
     quick('owing', 'Balance due', filterBalance === 'owing', () => setFilterBalance('owing'), () => setFilterBalance('all')),
     quick('due', 'Follow-up today', filterFollowup === 'due_not_called', () => setFilterFollowup('due_not_called'), () => setFilterFollowup('all')),
     quick('bonus', 'Bonus pending', filterBonus === 'pending', () => setFilterBonus('pending'), () => setFilterBonus('all')),
@@ -799,7 +806,7 @@ export default function Students() {
             <QuickViews views={quickViews} />
             <ActiveChips defs={filterDefs} onClearAll={clearAllFilters} total={listLoading ? undefined : total}
               extra={[
-                ...(dateOn ? [{ key: 'date', text: `${({ added: 'Added', assigned: 'Given to CS', onboarded: 'Onboarded', touched: 'Last touched' })[dateField] || 'Added'}: ${dateRange ? `${format(dateRange.from, 'd MMM yyyy')} – ${format(dateRange.to, 'd MMM yyyy')}` : 'pick the dates'}`, clear: () => { setFilterDateRange('all'); setFromParam(''); setToParam(''); } }] : []),
+                ...(dateOn ? [{ key: 'date', text: `${({ added: 'Added', assigned: 'Given to CS', onboarded: 'Onboarded', called: 'Last call' })[dateField] || 'Added'}: ${dateRange ? `${format(dateRange.from, 'd MMM yyyy')} – ${format(dateRange.to, 'd MMM yyyy')}` : 'pick the dates'}`, clear: () => { setFilterDateRange('all'); setFromParam(''); setToParam(''); } }] : []),
                 ...(onlyNew ? [{ key: 'new', text: 'New for you', clear: () => setOnlyNew(false) }] : []),
               ]} />
             {/* A server from before the follow-up filter sends everyone: said, rather than looking filtered. */}

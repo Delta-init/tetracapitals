@@ -3,7 +3,6 @@ import { json, error, forbidden, notFound } from "../lib/response";
 import { toObjectId } from "../lib/id";
 import type { AuthUser } from "../auth/middleware";
 import { loadTeams } from "../students/teams";
-import { touchStudents } from "../students/touch";
 import { tagNamesOf } from "../students/tags";
 import {
   targetOutcomes, isTargetOutcome, STAGES, LOST_REASONS, CLOSED_STAGES, START_STAGE, WON_STAGE, WON_STAGES, LOST_STAGE, LOST_STAGES, REASON_STAGES,
@@ -387,7 +386,6 @@ export async function createFollowup(req: Request, user: AuthUser): Promise<Resp
   if (body?.category && !isFollowupCategory(body.category)) return error(`Pick a category: ${FOLLOWUP_CATEGORIES.join(", ")}`, 400);
   Object.assign(doc, categoryFields({ picked: body?.category, pickedSub: body?.categorySub, outcome, from: body?.from, studentCreated: student.created_date }));
   const res = await col("student_followups").insertOne(doc as any);
-  await touchStudents([{ id: doc.student_id, at: now }]);
   await recordEvents([{
     followup_id: String(res.insertedId), student_id: doc.student_id, at: now, by_id: user.id, by_name: who(user),
     kind: "created", stage_to: START_STAGE, next_followup_date: next,
@@ -569,7 +567,6 @@ export async function logFollowup(req: Request, user: AuthUser): Promise<Respons
   }
 
   await col("student_followups").updateOne({ _id: oid }, { $set: patch });
-  await touchStudents([{ id: student._id, at: patch.updated_date }]);
   if (connected !== null) {
     await col("students").updateOne({ _id: student._id }, {
       $set: { onboarding_call: { connected, at: patch.updated_date, by_id: user.id, by_name: who(user) } },

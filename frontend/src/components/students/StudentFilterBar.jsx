@@ -199,7 +199,7 @@ export function QuickViews({ views }) {
   );
 }
 
-const DATE_FIELDS = [['added', 'Added'], ['assigned', 'Given to the CS'], ['onboarded', 'Onboarded'], ['touched', 'Last touched']];
+const DATE_FIELDS = [['added', 'Added'], ['assigned', 'Given to the CS'], ['onboarded', 'Onboarded'], ['called', 'Last call']];
 export const DATE_PRESETS = [['all', 'Any time'], ['today', 'Today'], ['weekly', 'Last 7 days'], ['monthly', 'Last 30 days'], ['this_month', 'This month'], ['last_month', 'Last month'], ['custom', 'Custom…']];
 
 /** The date filter: which date, then when. */
@@ -312,19 +312,27 @@ export function FiltersButton({ count, onClick }) {
 }
 
 /**
- * On a student row (2026-12-07): nothing done since their CS got them — no call, WhatsApp sent, follow-up or action
- * (backend students/touch.ts) — and for how long. Right only once scripts/last-touched-backfill.ts has run; a student
- * with no assignment date is left alone.
+ * On a student row (2026-12-07: "nothing done means calls not happened yet, or classes not attended, or any meeting
+ * not done"): what has not happened since their CS got them — an answered call (`last_call_at`), a class attended
+ * (`lms_classes.last_attended_at`), a meeting done (`meeting_stage_at`) — and for how long. Red when none of the three,
+ * amber when some. Right once scripts/last-call-backfill.ts has run.
  */
+export const missingOf = (s) => {
+  if (!s?.assigned_at) return [];
+  const before = (at) => !at || String(at) < String(s.assigned_at);
+  return [['call', 'No call', s.last_call_at], ['class', 'No class', s.lms_classes?.last_attended_at], ['meeting', 'No meeting', s.meeting_stage_at]]
+    .filter(([, , at]) => before(at)).map(([k, l]) => ({ key: k, label: l }));
+};
 export function TouchTag({ student, className = '' }) {
-  if (!student?.assigned_at) return null;
-  const last = student.last_touched_at || '';
-  if (last && last >= student.assigned_at) return null;
+  const missing = missingOf(student);
+  if (!missing.length) return null;
   const days = Math.max(0, Math.floor((Date.now() - Date.parse(student.assigned_at)) / 86_400_000));
+  const all = missing.length === 3;
   return (
-    <span title={last ? `Last touched ${new Date(last).toLocaleDateString()}, before they were given to this CS` : 'Never touched'}
-      className={cn('inline-flex items-center rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[11px] font-medium text-rose-700', className)}>
-      Nothing done · {days} d
+    <span title={`Since given to their CS ${days} day${days === 1 ? '' : 's'} ago`}
+      className={cn('inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-medium',
+        all ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-amber-200 bg-amber-50 text-amber-800', className)}>
+      {all ? 'Nothing done' : missing.map((m) => m.label).join(' · ')} · {days} d
     </span>
   );
 }

@@ -15,6 +15,7 @@ import { LOCATIONS, currentLocationOf } from "../lib/location";
 import { bonusPendingOf, idsWithBonusPending } from "../students/bonusPending";
 import { IS_STUDENT, OF_A_STUDENT } from "../students/notStudent";
 import { MEETING_STAGES } from "../students/meetingOutcomes";
+import { MISSING, NOTHING_DONE, SOMETHING_DONE } from "../students/touch";
 const BONUS_FILTERS = ["pending", "sent_back", "after_payment", "needs_call", "with_finance", "waiting_broker"];
 
 /* ────────────────────────────────────────────────────────────────────────────
@@ -203,15 +204,8 @@ const many = (v: unknown, max = 200): string[] =>
 const anyOf = (conds: Record<string, any>[]): Record<string, any> | null => (!conds.length ? null : conds.length === 1 ? conds[0]! : { $or: conds });
 const PRIORITIES = ["high", "medium", "valli"];
 
-/** Which date the date filter is on (2026-12-07): added (the default, as before), given to the CS, onboarded, last touched. */
-const DATE_FIELDS: Record<string, string> = { added: "created_date", assigned: "assigned_at", onboarded: "onboarded_at", touched: "last_touched_at" };
-
-/**
- * Touched since their CS got them (2026-12-07): `last_touched_at` — the last call, WhatsApp sent, follow-up or action
- * on them by a person (students/touch.ts) — on or after `assigned_at`. Untouched: none since, or none ever.
- */
-const UNTOUCHED = { $or: [{ last_touched_at: { $in: [null, ""] } }, { $expr: { $lt: [{ $ifNull: ["$last_touched_at", ""] }, { $ifNull: ["$assigned_at", ""] }] } }] };
-const TOUCHED = { last_touched_at: { $nin: [null, ""] }, $expr: { $gte: ["$last_touched_at", { $ifNull: ["$assigned_at", ""] }] } };
+/** Which date the date filter is on (2026-12-07): added (the default, as before), given to the CS, onboarded, last call. */
+const DATE_FIELDS: Record<string, string> = { added: "created_date", assigned: "assigned_at", onboarded: "onboarded_at", called: "last_call_at" };
 
 /** Every filter on the page, as Mongo — the search and the selects. */
 async function filters(user: AuthUser, tab: Tab, f: any): Promise<Record<string, any>[]> {
@@ -263,8 +257,11 @@ async function filters(user: AuthUser, tab: Tab, f: any): Promise<Record<string,
   if (BONUS_FILTERS.includes(f?.bonus)) out.push({ _id: { $in: (await idsWithBonusPending(f.bonus)).map(toObjectId).filter(Boolean) } });
   const from = str(f?.from, 40), to = str(f?.to, 40);
   if (from && to) out.push({ [DATE_FIELDS[str(f?.dateField, 20)] ?? "created_date"]: { $gte: from, $lte: to } });
-  if (f?.touch === "untouched") out.push(UNTOUCHED);
-  if (f?.touch === "touched") out.push(TOUCHED);
+  // Since given to their CS (students/touch.ts): nothing done — no answered call, no class, no meeting — or something;
+  // and each of the three still missing (several = all of them missing).
+  if (f?.touch === "untouched") out.push(NOTHING_DONE);
+  if (f?.touch === "touched") out.push(SOMETHING_DONE);
+  for (const m of many(f?.missing, 10)) if (m in MISSING) out.push(MISSING[m as keyof typeof MISSING]);
   // Birthday (the user, 2026-10-14; the date of birth from the LMS — students/lmsEnrolment.ts): today, this week, this
   // month or from–to (YYYY-MM-DD, the day and month only, whatever the year) — in Dubai days.
   const bday = str(f?.birthday, 10);
@@ -351,7 +348,7 @@ export async function listStudents(req: Request, user: AuthUser): Promise<Respon
 /*
  * POST /api/functions/getStudentFacets { tab, filters, fields } (2026-12-07) — for the column filters: how many students
  * have each value of a field, under every other filter but that field's own (as a spreadsheet's filter lists do).
- * fields: any of mentor, team, language, priority, meetingStage, enrolment, touch.
+ * fields: any of mentor, team, language, priority, meetingStage, enrolment, touch, missing.
  * → { facets: { [field]: [{ key, name, count }] } }
  */
 const FACET_FIELDS: Record<string, { path: string; none?: string; name?: (k: string) => string }> = {
@@ -370,15 +367,20 @@ export async function getStudentFacets(req: Request, user: AuthUser): Promise<Re
   if (!tabs.includes(tab)) return error("That list isn't open to you", 403);
   if (tab === "co_managed" || tab === "admin_co_managed") return json({ facets: {} });
   const scope = await buildScopeFilter(user, "Student");
-  const wanted = many(body?.fields, 20).filter((k) => k in FACET_FIELDS || k === "touch");
+  const wanted = many(body?.fields, 20).filter((k) => k in FACET_FIELDS || k === "touch" || k === "missing");
   const facets: Record<string, { key: string; name: string; count: number }[]> = {};
   const teamNames = new Map((await loadTeams()).teams.map((t) => [t.id, t.name]));
   for (const field of wanted) {
     // Every other filter applies; this field's own does not.
     const query = and(scope, IS_STUDENT, await tabFilter(user, tab), ...(await filters(user, tab, { ...(body?.filters ?? {}), [field]: undefined })));
     if (field === "touch") {
-      const [untouched, all] = await Promise.all([col("students").countDocuments(and(query, UNTOUCHED)), col("students").countDocuments(query)]);
-      facets.touch = [{ key: "untouched", name: "Untouched since assigned", count: untouched }, { key: "touched", name: "Touched since assigned", count: all - untouched }];
+      const [nothing, all] = await Promise.all([col("students").countDocuments(and(query, NOTHING_DONE)), col("students").countDocuments(query)]);
+      facets.touch = [{ key: "untouched", name: "Nothing done", count: nothing }, { key: "touched", name: "Something done", count: all - nothing }];
+      continue;
+    }
+    if (field === "missing") {
+      const [call, klass, meeting] = await Promise.all((["call", "class", "meeting"] as const).map((m) => col("students").countDocuments(and(query, MISSING[m]))));
+      facets.missing = [{ key: "call", name: "No call yet", count: call }, { key: "class", name: "No class yet", count: klass }, { key: "meeting", name: "No meeting yet", count: meeting }];
       continue;
     }
     const def = FACET_FIELDS[field]!;

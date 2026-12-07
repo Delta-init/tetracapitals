@@ -1,7 +1,6 @@
 import { col } from "../db";
 import type { AuthUser } from "../auth/middleware";
 import { loadTeams, type TeamIndex } from "./teams";
-import { TOUCH_HISTORY_TYPES, touchStudents } from "./touch";
 
 /* ────────────────────────────────────────────────────────────────────────────
    A student's history, one line per thing that happened to them.
@@ -59,8 +58,6 @@ export async function recordHistory(entries: HistoryEntry[]): Promise<void> {
   if (!entries.length) return;
   try {
     await col("student_history").insertMany(entries as any[]);
-    // A person doing something with the student touches them (students/touch.ts).
-    await touchStudents(entries.filter((e) => e.by_id && TOUCH_HISTORY_TYPES.has(e.type)).map((e) => ({ id: e.student_id, at: e.at })));
   } catch (err) {
     // The change itself is what matters; a lost history line must not undo it.
     console.error("[student history] could not record", err);
