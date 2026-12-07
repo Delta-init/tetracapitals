@@ -73,10 +73,11 @@ export default function ProcessFundingDialog({ transaction, open, onClose, onPro
 
   const { data: student, isLoading: isLoadingStudent } = useQuery({
     queryKey: ['student', transaction?.student_id],
+    // Just this student, by id (2026-12-07): it read every student to find this one, and Approve sat on
+    // "Loading…" until all of them had arrived.
     queryFn: async () => {
       if (!transaction?.student_id) return null;
-      const students = await base44.entities.Student.list();
-      return students.find(s => s.id === transaction.student_id);
+      return (await base44.entities.Student.get(transaction.student_id)) ?? null;
     },
     enabled: !!transaction?.student_id,
     staleTime: 0
