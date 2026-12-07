@@ -652,6 +652,124 @@ step("10. An approval taken back: credits paid in rupees get the rupee part they
     JSON.stringify({ t: row(csA)?.total_usd, i: row(csA)?.total_inr, u: row(csA)?.total_inr_usd }));
 }
 
+step("11. Loyalty commission: a course's own people and % on every payment for it (2026-12-05)");
+{
+  const fn = (name: string, body: Record<string, unknown>, token: string) => call("POST", `/api/functions/${name}`, body, { authorization: `Bearer ${token}` });
+  const hal = person("Head Hal", "chief_mentor", { team_name: "Team Hal" });
+  const una = person("Staff Una", "cs", { ...onPlan, up_head_id: String(hal._id), up_head_name: hal.full_name });
+  const tony = person("Mentor Tony", "senior_mentor", { up_head_id: String(chief._id), up_head_name: chief.full_name });
+  const vic = person("Mentor Vic", "junior_mentor", { up_head_id: String(chief._id), up_head_name: chief.full_name });
+  const ada = person("Admin Ada", "admin", { email: "admin.ada@e2e-csc.test" });
+  const cleo = person("Staff Cleo", "cs", { email: "staff.cleo@e2e-csc.test" });
+  const gil = person("Gone Gil", "cs", { status: "inactive" });
+  await db.collection("users").insertMany([hal, una, tony, vic, ada, cleo, gil]);
+  await db.collection("transaction_tags").insertMany([{ name: "MSNR", bonus_type: "with", active: true }, { name: "DSLP", bonus_type: "with", active: true }] as any[]);
+  const adaToken = await login(ada), cleoToken = await login(cleo);
+  const save = (body: Record<string, unknown>, token = adminToken) => fn("saveLoyaltyCommissionRule", body, token);
+
+  const adaRead = await fn("getLoyaltyCommissionRules", {}, adaToken);
+  check("a CS can't read it; an Admin reads it but can't change it", (await fn("getLoyaltyCommissionRules", {}, cleoToken)).status === 403
+    && adaRead.status === 200 && adaRead.body?.can_edit === false
+    && (await save({ course: "MSNR", recipient_id: String(tony._id), percentage: 1 }, adaToken)).status === 403, show(adaRead));
+  const refused = [
+    await save({ course: "MSNR", recipient_id: String(tony._id), percentage: 0.05 }), await save({ course: "MSNR", recipient_id: String(tony._id), percentage: 11 }),
+    await save({ course: "Nope", recipient_id: String(tony._id), percentage: 1 }), await save({ course: "MSNR", recipient_id: String(gil._id), percentage: 1 }),
+    await save({ course: "MSNR", percentage: 1 }),
+  ];
+  check("refused: a % under 0.1 or over 10, a course that isn't one, someone inactive, nobody", refused.every((x) => x.status === 400), refused.map(show).join(" | "));
+  r = await save({ course: " msnr", recipient_id: String(tony._id), percentage: 1 });
+  const tonyRule = r.body?.rule;
+  check("MSNR → Tony 1% added, the course as it is named", r.status === 200 && tonyRule?.course === "MSNR" && tonyRule.percentage === 1 && tonyRule.active === true
+    && tonyRule.recipient_name === "Mentor Tony", show(r));
+  check("…a second row for him on MSNR: refused", (await save({ course: "MSNR", recipient_id: String(tony._id), percentage: 2 })).status === 409);
+  const vicRule = (await save({ course: "MSNR", recipient_id: String(vic._id), percentage: 0.5 })).body?.rule;
+
+  // An MSNR course payment of AED 3,670 ($1,000), approved and credited as an approval credits it.
+  const coursePay = async (by: any, over: Record<string, unknown> = {}, cp: Record<string, unknown> = {}) => {
+    const _id = new ObjectId();
+    await db.collection("funding_transactions").insertOne({ _id, type: "BONUS", status: "APPROVED", amount_usd: 1000, tags: ["MSNR"], initiating_mentor_id: String(by._id),
+      initiating_mentor_name: by.full_name, student_name: "Student", requested_at: new Date().toISOString(),
+      course_payment: { product: "MSNR", kind: "partial", paid_today_aed: 3670, ...cp }, ...over } as any);
+    const res = await call("POST", "/api/functions/creditCommission", { transaction_id: String(_id) }, { authorization: `Bearer ${adminToken}` });
+    const made = (await db.collection("commission_credits").find({ transaction_id: String(_id) }).sort({ level: 1, recipient_name: 1 }).toArray()) as any[];
+    return { id: String(_id), res, made, got: made.map((c) => `L${c.level} ${c.position} ${c.recipient_name} ${c.commission_usd}`).join(", ") };
+  };
+  const loyaltyOf = (p: { made: any[] }) => p.made.filter((c) => c.loyalty).map((c) => c.recipient_name).join(", ");
+
+  let p = await coursePay(una);
+  check("an MSNR payment: Tony 1% = $10 and Vic 0.5% = $5 as Loyalty, on top — Una's 2% and Hal's 1% as they were",
+    p.got === "L0 Loyalty Mentor Tony 10, L0 Loyalty Mentor Vic 5, L1 Level 1 Staff Una 20, L2 Level 2 Head Hal 10"
+    && p.made.filter((c) => c.loyalty).every((c) => c.method === "bonus_with" && c.status === "accrued" && c.base_amount === 1000 && c.is_pool === false && c.loyalty_course === "MSNR")
+    && p.res.body?.loyalty?.credited === 2, `${p.got} | ${show(p.res)}`);
+  await call("POST", "/api/functions/creditCommission", { transaction_id: p.id }, { authorization: `Bearer ${adminToken}` });
+  check("…credited again: nothing more", (await db.collection("commission_credits").countDocuments({ transaction_id: p.id })) === 4);
+  p = await coursePay(tony);
+  check("raised by someone with no plan: no plan commission, the loyalty all the same", p.got === "L0 Loyalty Mentor Tony 10, L0 Loyalty Mentor Vic 5", p.got);
+  p = await coursePay(una, { tags: ["DSLP"] }, { product: "DSLP" });
+  check("another course: none", loyaltyOf(p) === "" && p.made.length === 2, p.got);
+  p = await coursePay(una, { bonus_credit: "sales_close" });
+  check("a sales close (a CRM close): none, as it earns nobody commission", p.made.length === 0, p.got);
+  p = await coursePay(una, { amount_currency: "INR", amount_original: 100000, fx_rate_usd_per_inr: 0.01, payments: [{ method: "INR TRANSFER", amount: 100000, currency: "INR" }] });
+  const tonyInr = p.made.find((c) => c.loyalty && c.recipient_name === "Mentor Tony");
+  check("paid in rupees: Tony's 1% in rupees too — INR 1,000 for his $10", tonyInr?.commission_inr === 1000 && tonyInr.commission_inr_usd === 10 && tonyInr.base_inr === 100000, JSON.stringify(tonyInr));
+  await stops.insertOne({ recipient_id: String(vic._id), stopped_at: new Date(Date.now() - 60_000).toISOString(), stopped_by: "Mona Manager", reason: "Under review" } as any);
+  p = await coursePay(una);
+  const stoppedTx: any = await db.collection("funding_transactions").findOne({ _id: new ObjectId(p.id) });
+  check("Vic's counting stopped: Tony's credited, Vic's not — kept on the payment", loyaltyOf(p) === "Mentor Tony" && stoppedTx?.loyalty_stopped?.[0]?.recipient_name === "Mentor Vic"
+    && p.res.body?.loyalty?.stopped?.length === 1, p.got);
+  await stops.deleteMany({ recipient_id: String(vic._id) });
+  r = await save({ id: vicRule?.id, course: "MSNR", recipient_id: String(vic._id), percentage: 0.5, active: false });
+  p = await coursePay(una);
+  check("Vic's row switched off: Tony's only", r.status === 200 && r.body.rule.active === false && loyaltyOf(p) === "Mentor Tony", `${show(r)} | ${p.got}`);
+  // Turned back here: its loyalty credit goes with it; approved again, credited again — once.
+  const back = await call("PATCH", `/api/entities/FundingTransaction/${p.id}`, { status: "REJECTED", rejection_reason: "Wrong student" }, { authorization: `Bearer ${adminToken}` });
+  const afterBack = await db.collection("commission_credits").countDocuments({ transaction_id: p.id });
+  const reapproved = await call("PATCH", `/api/entities/FundingTransaction/${p.id}`, { status: "APPROVED" }, { authorization: `Bearer ${adminToken}` });
+  const again = await db.collection("commission_credits").find({ transaction_id: p.id, loyalty: true }).toArray();
+  check("turned back: its credits taken off; approved again: Tony's credited again, once", back.status === 200 && afterBack === 0 && reapproved.status === 200 && again.length === 1,
+    `${show(back)} | ${afterBack} | ${show(reapproved)} | ${again.length}`);
+
+  r = await list("bonus", thisMonth);
+  const t = row(tony);
+  check("finance's list: Tony with his Loyalty lines — level 0, $10 each", !!t && t.credits.filter((c: any) => c.position === "Loyalty" && c.level === 0).length === 5
+    && t.credits.filter((c: any) => c.position === "Loyalty").every((c: any) => c.amount_usd === 10), JSON.stringify(t?.credits?.map((c: any) => `${c.level} ${c.position} ${c.amount_usd}`)));
+  r = await fn("getLoyaltyCommissionRules", {}, adminToken);
+  const shown = r.body?.rules?.find((x: any) => x.id === tonyRule?.id);
+  check("the rows say what each has credited; the courses and people to pick (nobody inactive)", shown?.credits === 5 && shown.credited_usd === 50 && r.body.can_edit === true
+    && r.body.courses.includes("MSNR") && r.body.people.some((x: any) => x.name === "Mentor Tony") && !r.body.people.some((x: any) => x.name === "Gone Gil"), JSON.stringify(shown));
+
+  // A payment approved before the row existed, and the script that adds its loyalty commission.
+  const oldId = new ObjectId();
+  await db.collection("funding_transactions").insertOne({ _id: oldId, type: "BONUS", status: "APPROVED", amount_usd: 2000, tags: ["MSNR"], initiating_mentor_id: String(una._id),
+    student_name: "Student", requested_at: new Date().toISOString(), course_payment: { product: "MSNR", kind: "full", paid_today_aed: 7340 } } as any);
+  const home = (await import("node:fs")).mkdtempSync(`${process.env.TMPDIR || "/tmp"}/loyalty-backfill-`);
+  const script = async (...args: string[]) => {
+    const proc = Bun.spawn(["bun", "--no-env-file", "src/scripts/loyalty-commission-backfill.ts", ...args], { env: { ...process.env, HOME: home }, stdout: "pipe", stderr: "pipe" });
+    const [out, err] = [await new Response(proc.stdout).text(), await new Response(proc.stderr).text()];
+    await proc.exited;
+    return out + err;
+  };
+  const from = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Dubai" });
+  const oldLoyalty = () => db.collection("commission_credits").find({ transaction_id: String(oldId), loyalty: true }).toArray() as Promise<any[]>;
+  let out = await script(`--from=${from}`);
+  check("the script, a dry run: only the payment without it — Tony 1% of AED 7,340 = $20 — nothing written", /1 credit\(s\)/.test(out) && /Mentor Tony/.test(out)
+    && /Nothing was written/.test(out) && (await oldLoyalty()).length === 0, out);
+  out = await script(`--from=${from}`, "--apply");
+  const added = await oldLoyalty();
+  const oldTx: any = await db.collection("funding_transactions").findOne({ _id: oldId });
+  check("…applied: Tony's credit added, the payment claimed, an undo file", /Done: 1 credit\(s\) added/.test(out) && added.length === 1 && added[0].commission_usd === 20
+    && added[0].recipient_name === "Mentor Tony" && !!added[0].loyalty_backfilled_at && !!oldTx?.loyalty_credited_at, out);
+  check("…run again: nothing to add", /0 credit\(s\)/.test(await script(`--from=${from}`, "--apply")));
+  const undoFile = /Undo file: (\S+)/.exec(out)?.[1] ?? "";
+  out = await script(`--undo=${undoFile}`, "--apply");
+  const undone: any = await db.collection("funding_transactions").findOne({ _id: oldId });
+  check("…undone: the credit taken off and the payment unclaimed", /1 of 1 credit\(s\) taken off/.test(out) && (await oldLoyalty()).length === 0 && !undone?.loyalty_credited_at, out);
+  (await import("node:fs")).rmSync(home, { recursive: true, force: true });
+
+  r = await fn("deleteLoyaltyCommissionRule", { id: vicRule?.id }, adminToken);
+  check("a row removed: what it credited stays — Vic's three", r.status === 200 && (await db.collection("commission_credits").countDocuments({ loyalty_rule_id: vicRule?.id })) === 3, show(r));
+}
+
 await client.close();
 console.log(`\n${fail ? "\x1b[31m" : "\x1b[32m"}${pass}/${pass + fail} checks passed\x1b[0m`);
 process.exit(fail ? 1 : 0);

@@ -67,6 +67,7 @@ import { getMentorReport, getMentorReportDetails, getMentorLeaderboard } from ".
 import { getMyKpis, getTeamKpis, getMentorKpis, requestKpiCorrection } from "./mentorKpis";
 import { getPendingMeetingOutcomes, getMeetingOutcomeOptions, saveMeetingOutcome, getStudentMeetingOutcomes, getMeetingsDone, getMeetingsReport, getStudentMeetings, getPaymentMeetings } from "./meetingOutcomes";
 import { getMeetingCommissions } from "./meetingCommissions";
+import { getLoyaltyCommissionRules, saveLoyaltyCommissionRule, deleteLoyaltyCommissionRule } from "./loyaltyCommission";
 import { getVoiceRecordings, saveVoiceRecording, deleteVoiceRecording } from "./voiceRecordings";
 import { getCsTvExtras, addCsTvExtra, removeCsTvExtra } from "./csTvExtras";
 import { getCsTvLink } from "./csTv";
@@ -276,6 +277,10 @@ const AUTHED: Record<string, AuthedHandler> = {
   getMeetingsDone,
   // Meetings done → Meeting commission tab (2026-11-10)
   getMeetingCommissions,
+  // Loyalty commission: a course's own people and % on every payment for it (2026-12-05)
+  getLoyaltyCommissionRules,
+  saveLoyaltyCommissionRule,
+  deleteLoyaltyCommissionRule,
   getPaymentMeetings,
   getMeetingsReport,
   getStudentMeetings,

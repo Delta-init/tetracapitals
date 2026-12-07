@@ -12,6 +12,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { Plus, Pencil, Trash2, Layers, ShieldAlert, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { getEffectiveUser } from '@/components/utils/ImpersonationContext';
+import LoyaltyCommissionCard from '@/components/commission/LoyaltyCommissionCard';
 
 // Each method has its OWN list of positions (level 1 = the staff who submits;
 // each next level is the person up the Up Head chain). Deposit positions can be
@@ -186,6 +187,9 @@ export default function CommissionPlans() {
             </div>
           </CardContent>
         </Card>
+
+        {/* A course's own people and % on every payment for it, on top of the plans (2026-12-05). */}
+        <LoyaltyCommissionCard />
 
         {/* Create / edit dialog */}
         <Dialog open={!!editing} onOpenChange={(o) => { if (!o) setEditing(null); }}>

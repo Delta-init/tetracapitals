@@ -43,6 +43,8 @@ export async function ensureIndexes(): Promise<void> {
   const d = db();
   await Promise.all([
     d.collection("users").createIndex({ email: 1 }, { unique: true }),
+    // Loyalty commission (functions/loyaltyCommission.ts, 2026-12-05): one row per course and person.
+    d.collection("loyalty_commission_rules").createIndex({ course_key: 1, recipient_id: 1 }, { unique: true }),
     // Meeting outcomes (students/meetingOutcomes.ts): a student's, newest first; the Stage filter.
     d.collection("meeting_outcomes").createIndex({ student_ids: 1, filled_at: -1 }),
     d.collection("students").createIndex({ meeting_stage: 1 }),

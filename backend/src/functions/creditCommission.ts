@@ -5,6 +5,7 @@ import type { AuthUser } from "../auth/middleware";
 import { locationOfUser } from "../lib/userLocation";
 import { stoppedNow } from "../finance/commissionStops";
 import { rupeePartOf, rupeeFields } from "../finance/rupeePart";
+import { creditLoyaltyFor } from "./loyaltyCommission";
 
 /**
  * POST /api/functions/creditCommission
@@ -35,8 +36,19 @@ const CLAIM_MS = 10 * 60_000;
  * The same, called by the server itself — a deposit approved in Delta finance
  * is credited when the decision arrives (finance/funding.ts), with nobody's
  * browser involved. Null when there is no such transaction.
+ * A course payment's loyalty commission (2026-12-05, ./loyaltyCommission.ts) is credited too, whatever the plan does —
+ * someone with no plan raising it included. A preview leaves it out.
  */
 export async function creditCommissionFor(txId: string, opts: { preview?: boolean } = {}): Promise<Record<string, unknown> | null> {
+  const result = await creditPlanCommissionFor(txId, opts);
+  if (!result || opts.preview) return result;
+  let loyalty: Awaited<ReturnType<typeof creditLoyaltyFor>> = null;
+  try { loyalty = await creditLoyaltyFor(txId); } catch (err) { console.error(`[commission] ${txId} loyalty commission failed`, err); }
+  return loyalty && (loyalty.credited || loyalty.stopped.length) ? { ...result, loyalty } : result;
+}
+
+/** The initiator's plan, level by level, and the meeting mentor (creditCommissionFor). Loyalty credits are not its. */
+async function creditPlanCommissionFor(txId: string, opts: { preview?: boolean } = {}): Promise<Record<string, unknown> | null> {
   const oid = toObjectId(txId);
   if (!oid) return null;
 
@@ -52,7 +64,7 @@ export async function creditCommissionFor(txId: string, opts: { preview?: boolea
 
   // Idempotency: never double-credit the same transaction.
   // A preview (scripts/backfill-commission-by-role.ts) works the credits out without writing them.
-  const already = opts.preview ? 0 : await col("commission_credits").countDocuments({ transaction_id: txId });
+  const already = opts.preview ? 0 : await col("commission_credits").countDocuments({ transaction_id: txId, loyalty: { $ne: true } });
   if (already > 0) return { ok: true, skipped: true, reason: "Already credited", count: already };
   // Credited already, while everyone it pays had their commission counting stopped (2026-11-13, below): nothing was
   // written then, and nothing is on a later run — what a stop leaves out is not made up once it is lifted.
@@ -66,7 +78,7 @@ export async function creditCommissionFor(txId: string, opts: { preview?: boolea
       { $set: { commission_claimed_at: claimedAt } },
     );
     if (claim.modifiedCount !== 1) return { ok: true, skipped: true, reason: "Being credited already" };
-    const meanwhile = await col("commission_credits").countDocuments({ transaction_id: txId });
+    const meanwhile = await col("commission_credits").countDocuments({ transaction_id: txId, loyalty: { $ne: true } });
     if (meanwhile > 0) return { ok: true, skipped: true, reason: "Already credited", count: meanwhile };
   }
 
@@ -356,15 +368,15 @@ export function roleOfPosition(label: unknown): string | null {
 
 /**
  * A transaction approved and then turned back (crud.ts, 2026-10-23): its credits nobody has been paid yet (accrued, or
- * pooled) are removed, the rest — released or paid — kept and marked tx_reversed_at; its claim is cleared, so approving
- * it again credits it again. → how many were removed and kept.
+ * pooled) are removed, the rest — released or paid — kept and marked tx_reversed_at; its claims are cleared (the plan's
+ * and the loyalty commission's, 2026-12-05), so approving it again credits it again. → how many were removed and kept.
  */
 export async function reverseCommissionFor(txId: string, byName = ""): Promise<{ removed: number; kept: number }> {
   const now = new Date().toISOString();
   const removed = await col("commission_credits").deleteMany({ transaction_id: txId, status: { $in: ["accrued", "pooled"] } });
   const kept = await col("commission_credits").updateMany({ transaction_id: txId }, { $set: { tx_reversed_at: now, tx_reversed_by: byName } });
   const oid = toObjectId(txId);
-  if (oid) await col("funding_transactions").updateOne({ _id: oid }, { $unset: { commission_claimed_at: "", commission_stopped: "" } });
+  if (oid) await col("funding_transactions").updateOne({ _id: oid }, { $unset: { commission_claimed_at: "", commission_stopped: "", loyalty_credited_at: "", loyalty_stopped: "" } });
   if (removed.deletedCount || kept.modifiedCount) console.log(`[commission] ${txId} turned back: ${removed.deletedCount} credit(s) removed, ${kept.modifiedCount} kept (paid or released)`);
   return { removed: removed.deletedCount, kept: kept.modifiedCount };
 }
