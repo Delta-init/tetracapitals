@@ -199,7 +199,7 @@ export function QuickViews({ views }) {
   );
 }
 
-const DATE_FIELDS = [['added', 'Added'], ['assigned', 'Given to the CS'], ['onboarded', 'Onboarded'], ['called', 'Last call']];
+const DATE_FIELDS = [['added', 'Added'], ['assigned', 'Given to the CS'], ['onboarded', 'Onboarded'], ['called', 'Last call'], ['whatsapp', 'Last WhatsApp']];
 export const DATE_PRESETS = [['all', 'Any time'], ['today', 'Today'], ['weekly', 'Last 7 days'], ['monthly', 'Last 30 days'], ['this_month', 'This month'], ['last_month', 'Last month'], ['custom', 'Custom…']];
 
 /** The date filter: which date, then when. */
@@ -313,21 +313,22 @@ export function FiltersButton({ count, onClick }) {
 
 /**
  * On a student row (2026-12-07: "nothing done means calls not happened yet, or classes not attended, or any meeting
- * not done"): what has not happened since their CS got them — an answered call (`last_call_at`), a class attended
- * (`lms_classes.last_attended_at`), a meeting done (`meeting_stage_at`) — and for how long. Red when none of the three,
+ * not done"): what has not happened since their CS got them — an answered call (`last_call_at`), a WhatsApp sent
+ * (`last_whatsapp_at`), a class attended (`lms_classes.last_attended_at`), a meeting done (`meeting_stage_at`) — and for
+ * how long. Red when none of the four,
  * amber when some. Right once scripts/last-call-backfill.ts has run.
  */
 export const missingOf = (s) => {
   if (!s?.assigned_at) return [];
   const before = (at) => !at || String(at) < String(s.assigned_at);
-  return [['call', 'No call', s.last_call_at], ['class', 'No class', s.lms_classes?.last_attended_at], ['meeting', 'No meeting', s.meeting_stage_at]]
+  return [['call', 'No call', s.last_call_at], ['whatsapp', 'No WhatsApp', s.last_whatsapp_at], ['class', 'No class', s.lms_classes?.last_attended_at], ['meeting', 'No meeting', s.meeting_stage_at]]
     .filter(([, , at]) => before(at)).map(([k, l]) => ({ key: k, label: l }));
 };
 export function TouchTag({ student, className = '' }) {
   const missing = missingOf(student);
   if (!missing.length) return null;
   const days = Math.max(0, Math.floor((Date.now() - Date.parse(student.assigned_at)) / 86_400_000));
-  const all = missing.length === 3;
+  const all = missing.length === 4;
   return (
     <span title={`Since given to their CS ${days} day${days === 1 ? '' : 's'} ago`}
       className={cn('inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-medium',
@@ -343,6 +344,7 @@ export const SORTS = [
   ['assigned_desc', 'Newest given to CS'], ['assigned_asc', 'Oldest given to CS'],
   ['onboarded_desc', 'Newest onboarded'], ['onboarded_asc', 'Oldest onboarded'],
   ['call_desc', 'Last call — most recent'], ['call_asc', 'Last call — longest ago (never first)'],
+  ['whatsapp_desc', 'Last WhatsApp — most recent'], ['whatsapp_asc', 'Last WhatsApp — longest ago (never first)'],
   ['class_desc', 'Last class — most recent'], ['class_asc', 'Last class — longest ago (never first)'],
   ['meeting_desc', 'Last meeting — most recent'], ['meeting_asc', 'Last meeting — longest ago (never first)'],
   ['nothing_done', 'Nothing done — waiting longest first'],

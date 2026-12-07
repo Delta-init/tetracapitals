@@ -171,7 +171,7 @@ export default function Students() {
   const [filterDateRange, setFilterDateRange] = useUrlState('range');
   // Which date the date filter is on (2026-12-07): added (as before), given to the CS, onboarded, last touched.
   const [dateField, setDateField] = useUrlState('date_field', 'added');
-  // Since given to their CS (2026-12-07): nothing done — no call, class or meeting — or something; and which are missing.
+  // Since given to their CS (2026-12-07): nothing done — no call, WhatsApp, class or meeting — or something; and which are missing.
   const [filterTouch, setFilterTouch] = useUrlState('touch');
   const [filterMissing, setFilterMissing] = useUrlState('missing');
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -640,8 +640,8 @@ export default function Students() {
     { key: 'client_stage', group: 'Follow-up and contact', label: 'Client stage', value: filterClientStage, set: setFilterClientStage,
       options: [...FOLLOWUP_STAGES.map((x) => ({ value: x, label: x })), { value: 'New', label: 'New (not called yet)' }, { value: 'Contacted', label: 'Contacted (old stage)' }, { value: 'none', label: 'No follow-up' }] },
     { key: 'followup', group: 'Follow-up and contact', label: 'Follow-up today', value: filterFollowup, set: setFilterFollowup, options: opt([['due_not_called', 'Due · not called yet'], ['not_called_today', 'Not called today'], ['called_today', 'Called today']]) },
-    { key: 'touch', group: 'Since given to their CS', label: 'Nothing done (no call, class or meeting)', value: filterTouch, set: setFilterTouch, options: opt([['untouched', 'Nothing done'], ['touched', 'Something done']]) },
-    { key: 'missing', group: 'Since given to their CS', label: 'Not yet', multi: true, facet: 'missing', value: filterMissing, set: setFilterMissing, options: opt([['call', 'No call yet'], ['class', 'No class yet'], ['meeting', 'No meeting yet']]) },
+    { key: 'touch', group: 'Since given to their CS', label: 'Nothing done (no call, WhatsApp, class or meeting)', value: filterTouch, set: setFilterTouch, options: opt([['untouched', 'Nothing done'], ['touched', 'Something done']]) },
+    { key: 'missing', group: 'Since given to their CS', label: 'Not yet', multi: true, facet: 'missing', value: filterMissing, set: setFilterMissing, options: opt([['call', 'No call yet'], ['whatsapp', 'No WhatsApp yet'], ['class', 'No class yet'], ['meeting', 'No meeting yet']]) },
   ].filter((d) => d.show !== false);
   const defByKey = Object.fromEntries(filterDefs.map((d) => [d.key, d]));
   const dateOn = filterDateRange && filterDateRange !== 'all';
@@ -657,6 +657,7 @@ export default function Students() {
   const quickViews = [
     quick('untouched', 'Nothing done since given to CS', filterTouch === 'untouched', () => setFilterTouch('untouched'), () => setFilterTouch('all'), touchCount),
     quick('no_call', 'No call yet', missingList.includes('call'), () => toggleMissing('call'), () => toggleMissing('call'), missingCount('call')),
+    quick('no_whatsapp', 'No WhatsApp yet', missingList.includes('whatsapp'), () => toggleMissing('whatsapp'), () => toggleMissing('whatsapp'), missingCount('whatsapp')),
     quick('no_class', 'No class yet', missingList.includes('class'), () => toggleMissing('class'), () => toggleMissing('class'), missingCount('class')),
     quick('no_meeting', 'No meeting yet', missingList.includes('meeting'), () => toggleMissing('meeting'), () => toggleMissing('meeting'), missingCount('meeting')),
     quick('owing', 'Balance due', filterBalance === 'owing', () => setFilterBalance('owing'), () => setFilterBalance('all')),
@@ -809,7 +810,7 @@ export default function Students() {
             <QuickViews views={quickViews} />
             <ActiveChips defs={filterDefs} onClearAll={clearAllFilters} total={listLoading ? undefined : total}
               extra={[
-                ...(dateOn ? [{ key: 'date', text: `${({ added: 'Added', assigned: 'Given to CS', onboarded: 'Onboarded', called: 'Last call' })[dateField] || 'Added'}: ${dateRange ? `${format(dateRange.from, 'd MMM yyyy')} – ${format(dateRange.to, 'd MMM yyyy')}` : 'pick the dates'}`, clear: () => { setFilterDateRange('all'); setFromParam(''); setToParam(''); } }] : []),
+                ...(dateOn ? [{ key: 'date', text: `${({ added: 'Added', assigned: 'Given to CS', onboarded: 'Onboarded', called: 'Last call', whatsapp: 'Last WhatsApp' })[dateField] || 'Added'}: ${dateRange ? `${format(dateRange.from, 'd MMM yyyy')} – ${format(dateRange.to, 'd MMM yyyy')}` : 'pick the dates'}`, clear: () => { setFilterDateRange('all'); setFromParam(''); setToParam(''); } }] : []),
                 ...(onlyNew ? [{ key: 'new', text: 'New for you', clear: () => setOnlyNew(false) }] : []),
               ]} />
             {/* A server from before the follow-up filter sends everyone: said, rather than looking filtered. */}

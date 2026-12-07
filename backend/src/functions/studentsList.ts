@@ -206,7 +206,7 @@ const anyOf = (conds: Record<string, any>[]): Record<string, any> | null => (!co
 const PRIORITIES = ["high", "medium", "valli"];
 
 /** Which date the date filter is on (2026-12-07): added (the default, as before), given to the CS, onboarded, last call. */
-const DATE_FIELDS: Record<string, string> = { added: "created_date", assigned: "assigned_at", onboarded: "onboarded_at", called: "last_call_at" };
+const DATE_FIELDS: Record<string, string> = { added: "created_date", assigned: "assigned_at", onboarded: "onboarded_at", called: "last_call_at", whatsapp: "last_whatsapp_at" };
 
 /** Every filter on the page, as Mongo — the search and the selects. */
 async function filters(user: AuthUser, tab: Tab, f: any): Promise<Record<string, any>[]> {
@@ -258,8 +258,8 @@ async function filters(user: AuthUser, tab: Tab, f: any): Promise<Record<string,
   if (BONUS_FILTERS.includes(f?.bonus)) out.push({ _id: { $in: (await idsWithBonusPending(f.bonus)).map(toObjectId).filter(Boolean) } });
   const from = str(f?.from, 40), to = str(f?.to, 40);
   if (from && to) out.push({ [DATE_FIELDS[str(f?.dateField, 20)] ?? "created_date"]: { $gte: from, $lte: to } });
-  // Since given to their CS (students/touch.ts): nothing done — no answered call, no class, no meeting — or something;
-  // and each of the three still missing (several = all of them missing).
+  // Since given to their CS (students/touch.ts): nothing done — no answered call, no WhatsApp sent, no class, no meeting — or something;
+  // and each of the four still missing (several = all of them missing).
   if (f?.touch === "untouched") out.push(NOTHING_DONE);
   if (f?.touch === "touched") out.push(SOMETHING_DONE);
   for (const m of many(f?.missing, 10)) if (m in MISSING) out.push(MISSING[m as keyof typeof MISSING]);
@@ -301,6 +301,7 @@ const SORTS: Record<string, Record<string, 1 | -1>> = {
   assigned_desc: { assigned_at: -1 }, assigned_asc: { assigned_at: 1 },
   onboarded_desc: { onboarded_at: -1 }, onboarded_asc: { onboarded_at: 1 },
   call_desc: { last_call_at: -1 }, call_asc: { last_call_at: 1 },
+  whatsapp_desc: { last_whatsapp_at: -1 }, whatsapp_asc: { last_whatsapp_at: 1 },
   class_desc: { "lms_classes.last_attended_at": -1 }, class_asc: { "lms_classes.last_attended_at": 1 },
   meeting_desc: { meeting_stage_at: -1 }, meeting_asc: { meeting_stage_at: 1 },
   name_asc: { full_name: 1 }, name_desc: { full_name: -1 },
@@ -414,8 +415,9 @@ export async function getStudentFacets(req: Request, user: AuthUser): Promise<Re
       continue;
     }
     if (field === "missing") {
-      const [call, klass, meeting] = await Promise.all((["call", "class", "meeting"] as const).map((m) => col("students").countDocuments(and(query, MISSING[m]))));
-      facets.missing = [{ key: "call", name: "No call yet", count: call }, { key: "class", name: "No class yet", count: klass }, { key: "meeting", name: "No meeting yet", count: meeting }];
+      const [call, whatsapp, klass, meeting] = await Promise.all((["call", "whatsapp", "class", "meeting"] as const).map((m) => col("students").countDocuments(and(query, MISSING[m]))));
+      facets.missing = [{ key: "call", name: "No call yet", count: call }, { key: "whatsapp", name: "No WhatsApp yet", count: whatsapp },
+        { key: "class", name: "No class yet", count: klass }, { key: "meeting", name: "No meeting yet", count: meeting }];
       continue;
     }
     const def = FACET_FIELDS[field]!;
