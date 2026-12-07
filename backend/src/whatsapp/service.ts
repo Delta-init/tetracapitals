@@ -13,6 +13,7 @@ import { config } from "../config";
 import { col } from "../db";
 import { toObjectId } from "../lib/id";
 import { push } from "../lib/notify";
+import { touchStudents } from "../students/touch";
 import { asVoiceNote, VOICE_MIME } from "./voice";
 
 /* ────────────────────────────────────────────────────────────────────────────
@@ -152,6 +153,8 @@ interface Saved { id: string; chat: string }
 async function store(doc: Record<string, unknown>): Promise<Saved | null> {
   try {
     const res = await col("whatsapp_messages").insertOne({ ...doc, created_date: new Date().toISOString() });
+    // A message sent to a student — from here or from the phone — touches them (students/touch.ts).
+    if (doc.direction === "out" && Array.isArray(doc.student_ids)) await touchStudents((doc.student_ids as unknown[]).map((id) => ({ id, at: String(doc.at ?? "") })));
     return { id: String(res.insertedId), chat: String(doc.chat) };
   } catch (err: any) {
     if (err?.code === 11000) return null;   // the same WhatsApp message again (a reconnect replays them)

@@ -194,40 +194,61 @@ async function clientStageFilter(stage: string): Promise<Record<string, any>> {
   return { _id: { [stage === "none" ? "$nin" : "$in"]: ids } };
 }
 
+/*
+ * Several values per filter (the user, 2026-12-07: "excel like filter"): a filter may come as one value, as before, or a
+ * list — the students matching any of them. "all" and empty mean no filter.
+ */
+const many = (v: unknown, max = 200): string[] =>
+  [...new Set((Array.isArray(v) ? v : [v]).map((x) => str(x, max)).filter((x) => x && x !== "all"))].slice(0, 60);
+const anyOf = (conds: Record<string, any>[]): Record<string, any> | null => (!conds.length ? null : conds.length === 1 ? conds[0]! : { $or: conds });
+const PRIORITIES = ["high", "medium", "valli"];
+
+/** Which date the date filter is on (2026-12-07): added (the default, as before), given to the CS, onboarded, last touched. */
+const DATE_FIELDS: Record<string, string> = { added: "created_date", assigned: "assigned_at", onboarded: "onboarded_at", touched: "last_touched_at" };
+
+/**
+ * Touched since their CS got them (2026-12-07): `last_touched_at` — the last call, WhatsApp sent, follow-up or action
+ * on them by a person (students/touch.ts) — on or after `assigned_at`. Untouched: none since, or none ever.
+ */
+const UNTOUCHED = { $or: [{ last_touched_at: { $in: [null, ""] } }, { $expr: { $lt: [{ $ifNull: ["$last_touched_at", ""] }, { $ifNull: ["$assigned_at", ""] }] } }] };
+const TOUCHED = { last_touched_at: { $nin: [null, ""] }, $expr: { $gte: ["$last_touched_at", { $ifNull: ["$assigned_at", ""] }] } };
+
 /** Every filter on the page, as Mongo — the search and the selects. */
 async function filters(user: AuthUser, tab: Tab, f: any): Promise<Record<string, any>[]> {
   const out: Record<string, any>[] = [];
   const search = textMatch(["full_name", "student_code", "email", "phone"], str(f?.search, 100));
   if (search) out.push(search);
   if (f?.onlyNew) out.push({ new_for_id: user.id, primary_mentor_id: user.id });
-  const tag = str(f?.tag);
-  if (tag && tag !== "all") out.push(tagFilter(tag));
+  const tag = anyOf(many(f?.tag).map(tagFilter));
+  if (tag) out.push(tag);
   if (f?.enrolment === "enrolled") out.push({ enrolment_status: "closed" });
   if (f?.enrolment === "not_enrolled") out.push({ enrolment_status: { $ne: "closed" } });
   // Language (the user, 2026-10-10): one of the sales CRMs' four, or "none" — not set.
-  if ((LANGUAGES as readonly string[]).includes(f?.language)) out.push({ language: f.language });
-  if (f?.language === "none") out.push({ language: { $nin: [...LANGUAGES] } });
+  const language = anyOf(many(f?.language, 30).flatMap<Record<string, any>>((v) =>
+    (LANGUAGES as readonly string[]).includes(v) ? [{ language: v }] : v === "none" ? [{ language: { $nin: [...LANGUAGES] } }] : []));
+  if (language) out.push(language);
   // Priority (the user, 2026-10-10): Normal is also everyone with none set.
-  if (["high", "medium", "valli"].includes(f?.priority)) out.push({ priority: f.priority });
-  if (f?.priority === "normal") out.push({ priority: { $nin: ["high", "medium", "valli"] } });
+  const priority = anyOf(many(f?.priority, 20).flatMap<Record<string, any>>((v) =>
+    PRIORITIES.includes(v) ? [{ priority: v }] : v === "normal" ? [{ priority: { $nin: PRIORITIES } }] : []));
+  if (priority) out.push(priority);
   // Category (the user, 2026-10-25): attended a class that ended (class_completion), completed an LMS program
   // (program_completion), or neither.
   if (["class_completion", "program_completion"].includes(f?.category)) out.push({ categories: f.category });
   if (f?.category === "none") out.push({ categories: { $nin: ["class_completion", "program_completion"] } });
   // Stage after their latest meeting (the mentor's outcome, students/meetingOutcomes.ts, 2026-10-27), or "none".
-  if ((MEETING_STAGES as readonly string[]).includes(f?.meetingStage)) out.push({ meeting_stage: f.meetingStage });
-  if (f?.meetingStage === "none") out.push({ meeting_stage: { $nin: [...MEETING_STAGES] } });
+  const stage = anyOf(many(f?.meetingStage, 40).flatMap<Record<string, any>>((v) =>
+    (MEETING_STAGES as readonly string[]).includes(v) ? [{ meeting_stage: v }] : v === "none" ? [{ meeting_stage: { $nin: [...MEETING_STAGES] } }] : []));
+  if (stage) out.push(stage);
   if (f?.onboarding === "onboarded") out.push({ onboarded: true });
   if (f?.onboarding === "not_onboarded") out.push({ onboarded: { $ne: true } });
   // LMS classes in their own courses (the hourly LMS check keeps the counts on the student).
   if (["attended", "booked", "upcoming"].includes(f?.classes)) out.push({ [`lms_classes.${f.classes}`]: { $gt: 0 } });
+  // …or none attended yet (2026-12-07: the quick view "No class attended").
+  if (f?.classes === "none_attended") out.push({ $or: [{ "lms_classes.attended": { $in: [null, 0] } }, { "lms_classes.attended": { $exists: false } }] });
   if (FOLLOWUP_FILTERS.has(f?.followup)) out.push(await followupFilter(f.followup));
   if (CLIENT_STAGE_FILTERS.has(f?.clientStage)) out.push(await clientStageFilter(f.clientStage));
-  const course = str(f?.course);
-  if (course && course !== "all") {
-    const c = await courseFilter(course);
-    if (c) out.push(c);
-  }
+  const courses = anyOf((await Promise.all(many(f?.course).map(courseFilter))).filter(Boolean) as Record<string, any>[]);
+  if (courses) out.push(courses);
   if (f?.balance === "owing") {
     // Finance's balance, or one on a course recorded here (courses/courseBalance.ts).
     const owing = (await idsOwingOnCourses()).map(toObjectId).filter(Boolean);
@@ -241,7 +262,9 @@ async function filters(user: AuthUser, tab: Tab, f: any): Promise<Record<string,
   // "pending" any; or one stage — needs a connected call + MT5 (a sales-close bonus not sent yet), with finance, waiting for the broker admin.
   if (BONUS_FILTERS.includes(f?.bonus)) out.push({ _id: { $in: (await idsWithBonusPending(f.bonus)).map(toObjectId).filter(Boolean) } });
   const from = str(f?.from, 40), to = str(f?.to, 40);
-  if (from && to) out.push({ created_date: { $gte: from, $lte: to } });
+  if (from && to) out.push({ [DATE_FIELDS[str(f?.dateField, 20)] ?? "created_date"]: { $gte: from, $lte: to } });
+  if (f?.touch === "untouched") out.push(UNTOUCHED);
+  if (f?.touch === "touched") out.push(TOUCHED);
   // Birthday (the user, 2026-10-14; the date of birth from the LMS — students/lmsEnrolment.ts): today, this week, this
   // month or from–to (YYYY-MM-DD, the day and month only, whatever the year) — in Dubai days.
   const bday = str(f?.birthday, 10);
@@ -251,8 +274,8 @@ async function filters(user: AuthUser, tab: Tab, f: any): Promise<Record<string,
   }
   const status = str(f?.status);
   if (status && status !== "all") out.push({ status });
-  const team = str(f?.team, 40);
-  if (team && team !== "all") out.push(team === "none" ? { team_id: { $in: [null, ""] } } : { team_id: team });
+  const team = anyOf(many(f?.team, 40).map((v) => (v === "none" ? { team_id: { $in: [null, ""] } } : { team_id: v })));
+  if (team) out.push(team);
   // Dubai / Bangalore (lib/location.ts, 2026-10-10): the students of that location's teams — and, with no team yet,
   // those who arrived for it.
   const location = str(f?.location, 20);
@@ -264,8 +287,8 @@ async function filters(user: AuthUser, tab: Tab, f: any): Promise<Record<string,
   const level = str(f?.level, 20);
   if (level === "LEVEL_1") out.push({ student_level: { $in: ["LEVEL_1", null, ""] } });
   else if (level && level !== "all") out.push({ student_level: level });
-  const mentor = str(f?.mentor);
-  if (tab === "all" && mentor && mentor !== "all") out.push({ primary_mentor_name: mentor });
+  const mentors = many(f?.mentor);
+  if (tab === "all" && mentors.length) out.push({ primary_mentor_name: { $in: mentors } });
   return out;
 }
 
@@ -323,6 +346,56 @@ export async function listStudents(req: Request, user: AuthUser): Promise<Respon
   const followup = takesFilters && FOLLOWUP_FILTERS.has(body?.filters?.followup) ? body.filters.followup : undefined;
   const bonus = takesFilters && BONUS_FILTERS.includes(body?.filters?.bonus) ? String(body.filters.bonus) : undefined;
   return json({ tab, tabs, ...result, counts, ...(followup ? { followup_filter: followup } : {}), ...(bonus ? { bonus_filter: bonus } : {}) });
+}
+
+/*
+ * POST /api/functions/getStudentFacets { tab, filters, fields } (2026-12-07) — for the column filters: how many students
+ * have each value of a field, under every other filter but that field's own (as a spreadsheet's filter lists do).
+ * fields: any of mentor, team, language, priority, meetingStage, enrolment, touch.
+ * → { facets: { [field]: [{ key, name, count }] } }
+ */
+const FACET_FIELDS: Record<string, { path: string; none?: string; name?: (k: string) => string }> = {
+  mentor: { path: "$primary_mentor_name", none: "" },
+  team: { path: "$team_id", none: "none" },
+  language: { path: "$language", none: "none" },
+  priority: { path: "$priority", none: "normal" },
+  meetingStage: { path: "$meeting_stage", none: "none" },
+  enrolment: { path: "$enrolment_status", none: "none" },
+};
+export async function getStudentFacets(req: Request, user: AuthUser): Promise<Response> {
+  if (!userCanListEntity(user, "Student")) return forbidden();
+  const body: any = await req.json().catch(() => ({}));
+  const tabs = await tabsFor(user);
+  const tab = (str(body?.tab, 30) || tabs[0]) as Tab;
+  if (!tabs.includes(tab)) return error("That list isn't open to you", 403);
+  if (tab === "co_managed" || tab === "admin_co_managed") return json({ facets: {} });
+  const scope = await buildScopeFilter(user, "Student");
+  const wanted = many(body?.fields, 20).filter((k) => k in FACET_FIELDS || k === "touch");
+  const facets: Record<string, { key: string; name: string; count: number }[]> = {};
+  const teamNames = new Map((await loadTeams()).teams.map((t) => [t.id, t.name]));
+  for (const field of wanted) {
+    // Every other filter applies; this field's own does not.
+    const query = and(scope, IS_STUDENT, await tabFilter(user, tab), ...(await filters(user, tab, { ...(body?.filters ?? {}), [field]: undefined })));
+    if (field === "touch") {
+      const [untouched, all] = await Promise.all([col("students").countDocuments(and(query, UNTOUCHED)), col("students").countDocuments(query)]);
+      facets.touch = [{ key: "untouched", name: "Untouched since assigned", count: untouched }, { key: "touched", name: "Touched since assigned", count: all - untouched }];
+      continue;
+    }
+    const def = FACET_FIELDS[field]!;
+    const rows = (await col("students").aggregate([{ $match: query }, { $group: { _id: def.path, count: { $sum: 1 } } }, { $sort: { count: -1 } }, { $limit: 300 }]).toArray()) as any[];
+    const merged = new Map<string, number>();
+    for (const r of rows) {
+      let k = r._id == null || r._id === "" ? def.none ?? "" : String(r._id);
+      if (field === "priority" && !PRIORITIES.includes(k)) k = "normal";
+      if (field === "language" && !(LANGUAGES as readonly string[]).includes(k)) k = "none";
+      if (field === "meetingStage" && !(MEETING_STAGES as readonly string[]).includes(k)) k = "none";
+      merged.set(k, (merged.get(k) ?? 0) + r.count);
+    }
+    facets[field] = [...merged.entries()].filter(([k]) => k !== "" || field !== "mentor")
+      .map(([key, count]) => ({ key, name: field === "team" ? (key === "none" ? "No team" : teamNames.get(key) ?? key) : key, count }))
+      .sort((a, b) => b.count - a.count);
+  }
+  return json({ facets });
 }
 
 /**

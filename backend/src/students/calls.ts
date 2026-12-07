@@ -2,6 +2,7 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { col } from "../db";
 import { config } from "../config";
 import { toObjectId } from "../lib/id";
+import { touchStudents } from "./touch";
 import { threecxConfigured, threecxFetch, threecxJson } from "../lib/threecx";
 
 /* ────────────────────────────────────────────────────────────────────────────
@@ -366,6 +367,8 @@ async function syncWindow(from: number, to: number, students: Map<string, any>, 
     const r = await col(CALLS).bulkWrite(ops, { ordered: false });
     inserted = r.upsertedCount;
     updated = r.modifiedCount;
+    // A call with them, either way, answered or not, touches them (students/touch.ts).
+    await touchStudents(ops.map((o: any) => ({ id: o.updateOne.update.$set.student_id, at: o.updateOne.update.$set.started_at })));
   }
   return { rows: rows.length, calls: ops.length, inserted, updated };
 }

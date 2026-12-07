@@ -82,7 +82,7 @@ import { getPushConfig, savePushSubscription, deletePushSubscription, sendTestPu
 import { getNavCounts, markStudentSeen } from "./navCounts";
 import { getTabbyLinks, createTabbyLink, cancelTabbyLink } from "./tabbyLinks";
 import { getPaymentLinks, requestPaymentLink, approvePaymentLink, rejectPaymentLink, cancelPaymentLinkRequest, retryPaymentLink } from "./paymentLinks";
-import { listStudents, getStudentListOptions, findStudentByEmail, getStudentBonusPending } from "./studentsList";
+import { listStudents, getStudentListOptions, findStudentByEmail, getStudentBonusPending, getStudentFacets } from "./studentsList";
 import { listStudentLogs, listStudentLogHistory, listTransactions } from "./pagedLists";
 import {
   getWhatsAppStatus, connectWhatsApp, disconnectWhatsApp, getWhatsAppChats, getWhatsAppMessages, markWhatsAppRead,
@@ -331,6 +331,7 @@ const AUTHED: Record<string, AuthedHandler> = {
   cancelPaymentLinkRequest,
   retryPaymentLink,
   listStudents,
+  getStudentFacets,
   getStudentListOptions,
   findStudentByEmail,
   getStudentBonusPending,
