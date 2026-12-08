@@ -299,6 +299,10 @@ export async function startCourseUpgrade(req: Request, user: AuthUser): Promise<
     if (e instanceof UpgradeError) return error(e.message, 400);
     throw e;
   }
+  // Nothing to pay (2026-12-08): it could never be paid, so never finish, and it blocked every other payment.
+  if (!(quote.dueAed > 0)) {
+    return error(`Nothing to pay — the courses ${found.s.full_name || "this student"} owns already cover ${nameOf(list, code)}. No upgrade was started.`, 400);
+  }
   const now = new Date().toISOString();
   const doc = {
     student_id: found.id, course: code, plan: quote.plan, quote, status: "open",

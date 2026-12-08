@@ -356,6 +356,8 @@ export default function FundingRequestForm({ students, allStudents = [], current
     enabled: !!formData.student_id,
     retry: false,
   });
+  // An upgrade with nothing left to pay (AED 0 — the courses they own covered it) never finishes; it must not block (2026-12-08).
+  const upgradeOwes = !!studentCourses?.active && Number(studentCourses.active.progress?.balanceAed ?? studentCourses.active.quote?.dueAed ?? 1) > 0;
   // Each payment in its own currency (the user, 2026-11-30: "1 payment in INR, 2 payment in AED"). All in one: the
   // request is in that currency, as before. Mixed: the request is in AED — each payment turned into AED at the
   // request's rates and added up — and each keeps what it was paid in.
@@ -472,7 +474,7 @@ export default function FundingRequestForm({ students, allStudents = [], current
     }
 
     // One course, one way: while an upgrade is in progress its payments are recorded on the upgrade (the Courses tab), never as a Bonus too.
-    if (formData.type === 'BONUS' && studentCourses?.active) {
+    if (formData.type === 'BONUS' && upgradeOwes) {
       toast.error(`${selectedStudent.full_name || 'This student'} has a course upgrade in progress (${studentCourses.active.courseName}) — record its payments on their Courses tab`);
       return;
     }
@@ -685,7 +687,7 @@ export default function FundingRequestForm({ students, allStudents = [], current
           {upgradeMode && formData.student_id && (
             <CourseUpgradePanel student={students.find(st => st.id === formData.student_id)} data={studentCourses} onDone={onCancel} />
           )}
-          {formData.type === 'BONUS' && studentCourses?.active && (
+          {formData.type === 'BONUS' && upgradeOwes && (
             <p className="md:col-span-2 rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800">
               A course upgrade is in progress for this student — record its payments on the student's <b>Courses</b> tab, not as a Bonus.
             </p>
