@@ -443,7 +443,7 @@ export async function handleFinanceCsCommissionUnapprove(req: Request): Promise<
  * creditCommission and the backfill do (./rupeePart.ts); the dollars are not touched. A pool's payout has no single
  * request, so it is left as it is.
  */
-async function stampRupeeParts(ids: unknown[], now: string): Promise<number> {
+export async function stampRupeeParts(ids: unknown[], now: string): Promise<number> {
   if (!ids.length) return 0;
   const credits = (await col("commission_credits").find({
     _id: { $in: ids as any[] }, status: "accrued", from_pool: { $ne: true }, inr_share: { $exists: false }, transaction_id: { $exists: true, $ne: null },
