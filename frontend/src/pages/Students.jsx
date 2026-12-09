@@ -173,6 +173,8 @@ export default function Students() {
   const [dateField, setDateField] = useUrlState('date_field', 'added');
   // Since given to their CS (2026-12-07): nothing done — no call, WhatsApp, class or meeting — or something; and which are missing.
   const [filterTouch, setFilterTouch] = useUrlState('touch');
+  // MT5 account (2026-12-09: "no MT5 students filter"): has one saved on the portal, or none.
+  const [filterMt5, setFilterMt5] = useUrlState('mt5');
   const [filterMissing, setFilterMissing] = useUrlState('missing');
   const [filtersOpen, setFiltersOpen] = useState(false);
   // The list's order (2026-12-07): newest added unless picked.
@@ -224,11 +226,11 @@ export default function Students() {
   const multi = (v) => listOf(v);
   const listFilters = useMemo(() => ({
     search: debouncedSearch, onlyNew, tag: multi(filterTag), enrolment: filterEnrolment, priority: multi(filterPriority), category: filterCategory, meetingStage: multi(filterMeetingStage), clientStage: filterClientStage, language: multi(filterLanguage), onboarding: filterOnboarding, classes: filterClasses, followup: filterFollowup,
-    course: multi(filterCourse), balance: filterBalance, bonus: filterBonus, dateField, touch: filterTouch, missing: multi(filterMissing),
+    course: multi(filterCourse), balance: filterBalance, bonus: filterBonus, dateField, touch: filterTouch, missing: multi(filterMissing), mt5: filterMt5,
     birthday: filterBirthday, bday_from: bdayFrom, bday_to: bdayTo,
     from: dateRange ? new Date(dateRange.from).toISOString() : '', to: dateRange ? new Date(dateRange.to).toISOString() : '',
     status: filterStatus, team: multi(filterTeam), level: filterLevel, mentor: multi(filterMentor), location: filterLocation,
-  }), [debouncedSearch, onlyNew, filterTag, filterEnrolment, filterPriority, filterCategory, filterMeetingStage, filterClientStage, filterLanguage, filterOnboarding, filterClasses, filterFollowup, filterCourse, filterBalance, filterBonus, dateField, filterTouch, filterMissing, filterBirthday, bdayFrom, bdayTo, dateRange, filterStatus, filterTeam, filterLevel, filterMentor, filterLocation]);
+  }), [debouncedSearch, onlyNew, filterTag, filterEnrolment, filterPriority, filterCategory, filterMeetingStage, filterClientStage, filterLanguage, filterOnboarding, filterClasses, filterFollowup, filterCourse, filterBalance, filterBonus, dateField, filterTouch, filterMissing, filterMt5, filterBirthday, bdayFrom, bdayTo, dateRange, filterStatus, filterTeam, filterLevel, filterMentor, filterLocation]);
   const filtersKey = JSON.stringify(listFilters);
   // A new tab, search or filter starts at page 1 with nothing ticked — not the first time the list is known (the user
   // loading, or the address's own page coming back), which would throw away the page the address asked for.
@@ -255,7 +257,7 @@ export default function Students() {
   const { data: facetData } = useQuery({
     queryKey: ['students', 'facets', serverTab, filtersKey],
     queryFn: async () => {
-      try { return (await base44.functions.invoke('getStudentFacets', { tab: serverTab, filters: listFilters, fields: ['mentor', 'team', 'language', 'priority', 'meetingStage', 'touch', 'missing'] })).data; }
+      try { return (await base44.functions.invoke('getStudentFacets', { tab: serverTab, filters: listFilters, fields: ['mentor', 'team', 'language', 'priority', 'meetingStage', 'touch', 'missing', 'mt5'] })).data; }
       catch { return null; }
     },
     enabled: !!serverTab,
@@ -618,6 +620,7 @@ export default function Students() {
     { key: 'status', group: 'Student', label: 'Status', value: filterStatus, set: setFilterStatus, options: opt([['ACTIVE', 'Active'], ['INACTIVE', 'Inactive']]), show: adminFilters },
     { key: 'priority', group: 'Student', label: 'Priority', multi: true, facet: 'priority', value: filterPriority, set: setFilterPriority, options: PRIORITY_KEYS.map((p) => ({ value: p, label: PRIORITY[p].label })) },
     { key: 'language', group: 'Student', label: 'Language', multi: true, facet: 'language', value: filterLanguage, set: setFilterLanguage, options: [...LANGUAGES.map((l) => ({ value: l, label: l })), { value: 'none', label: 'No language' }] },
+    { key: 'mt5', group: 'Student', label: 'MT5 account', facet: 'mt5', value: filterMt5, set: setFilterMt5, options: opt([['none', 'No MT5'], ['has', 'Has MT5']]) },
     { key: 'level', group: 'Student', label: 'Level', value: filterLevel, set: setFilterLevel, options: opt([['LEVEL_1', 'Level 1'], ['LEVEL_2', 'Level 2']]) },
     { key: 'tag', group: 'Student', label: 'Tag', multi: true, value: filterTag, set: setFilterTag, options: tagCatalog.filter((t) => t.active !== false).map((t) => ({ value: t.name, label: t.name })) },
     { key: 'birthday', group: 'Student', label: 'Birthday', value: filterBirthday, set: setFilterBirthday, options: opt([['today', 'Today'], ['week', 'This week'], ['month', 'This month'], ['range', 'Between…']]),
@@ -660,6 +663,7 @@ export default function Students() {
     quick('no_whatsapp', 'No WhatsApp yet', missingList.includes('whatsapp'), () => toggleMissing('whatsapp'), () => toggleMissing('whatsapp'), missingCount('whatsapp')),
     quick('no_class', 'No class yet', missingList.includes('class'), () => toggleMissing('class'), () => toggleMissing('class'), missingCount('class')),
     quick('no_meeting', 'No meeting yet', missingList.includes('meeting'), () => toggleMissing('meeting'), () => toggleMissing('meeting'), missingCount('meeting')),
+    quick('no_mt5', 'No MT5', filterMt5 === 'none', () => setFilterMt5('none'), () => setFilterMt5('all'), (facets.mt5 || []).find((f) => f.key === 'none')?.count),
     quick('owing', 'Balance due', filterBalance === 'owing', () => setFilterBalance('owing'), () => setFilterBalance('all')),
     quick('due', 'Follow-up today', filterFollowup === 'due_not_called', () => setFilterFollowup('due_not_called'), () => setFilterFollowup('all')),
     quick('bonus', 'Bonus pending', filterBonus === 'pending', () => setFilterBonus('pending'), () => setFilterBonus('all')),

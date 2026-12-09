@@ -209,6 +209,13 @@ const PRIORITIES = ["high", "medium", "valli"];
 const DATE_FIELDS: Record<string, string> = { added: "created_date", assigned: "assigned_at", onboarded: "onboarded_at", called: "last_call_at", whatsapp: "last_whatsapp_at" };
 
 /** Every filter on the page, as Mongo — the search and the selects. */
+/** Students with an MT5 account saved here ("has"), or without one ("none"). */
+async function mt5Filter(kind: "has" | "none"): Promise<Record<string, any>> {
+  const ids = ((await col("mt5_accounts").distinct("student_id", { student_id: { $nin: [null, ""] } })) as unknown[])
+    .map((id) => toObjectId(String(id))).filter(Boolean);
+  return { _id: kind === "has" ? { $in: ids } : { $nin: ids } };
+}
+
 async function filters(user: AuthUser, tab: Tab, f: any): Promise<Record<string, any>[]> {
   const out: Record<string, any>[] = [];
   const search = textMatch(["full_name", "student_code", "email", "phone"], str(f?.search, 100));
@@ -240,6 +247,9 @@ async function filters(user: AuthUser, tab: Tab, f: any): Promise<Record<string,
   if (["attended", "booked", "upcoming"].includes(f?.classes)) out.push({ [`lms_classes.${f.classes}`]: { $gt: 0 } });
   // …or none attended yet (2026-12-07: the quick view "No class attended").
   if (f?.classes === "none_attended") out.push({ $or: [{ "lms_classes.attended": { $in: [null, 0] } }, { "lms_classes.attended": { $exists: false } }] });
+  // MT5 account (the user, 2026-12-09: "no MT5 students filter"): has one saved on the portal (mt5_accounts — the MT5
+  // column and the student's picker), or none.
+  if (f?.mt5 === "has" || f?.mt5 === "none") out.push(await mt5Filter(f.mt5));
   if (FOLLOWUP_FILTERS.has(f?.followup)) out.push(await followupFilter(f.followup));
   if (CLIENT_STAGE_FILTERS.has(f?.clientStage)) out.push(await clientStageFilter(f.clientStage));
   const courses = anyOf((await Promise.all(many(f?.course).map(courseFilter))).filter(Boolean) as Record<string, any>[]);
@@ -328,7 +338,7 @@ async function pageNothingDoneFirst(query: Record<string, any>, body: any) {
 /**
  * POST /api/functions/listStudents
  * Body: { tab, page?, pageSize? (25 | 50 | 100), all? (every match, up to 10,000 — export, select all), sort? (SORTS, or "nothing_done"),
- *         filters?: { search, onlyNew, tag, enrolment, priority, category, meetingStage, clientStage, language, onboarding, classes, followup, course, balance, bonus, from, to, status, team, level, mentor, location } }
+ *         filters?: { search, onlyNew, tag, enrolment, priority, category, meetingStage, clientStage, language, onboarding, classes, followup, course, balance, bonus, from, to, status, team, level, mentor, location, mt5 ("has" | "none") } }
  *         (location: "dubai" | "bangalore" — by their team, or with none the location they arrived for;
  *          bonus: "pending" — a bonus not decided yet)
  * → { tab, tabs, rows, total, page, page_size, truncated?, counts: { new_for_me, co_managed?, admin_co_managed? },
@@ -384,7 +394,7 @@ export async function listStudents(req: Request, user: AuthUser): Promise<Respon
 /*
  * POST /api/functions/getStudentFacets { tab, filters, fields } (2026-12-07) — for the column filters: how many students
  * have each value of a field, under every other filter but that field's own (as a spreadsheet's filter lists do).
- * fields: any of mentor, team, language, priority, meetingStage, enrolment, touch, missing.
+ * fields: any of mentor, team, language, priority, meetingStage, enrolment, touch, missing, mt5.
  * → { facets: { [field]: [{ key, name, count }] } }
  */
 const FACET_FIELDS: Record<string, { path: string; none?: string; name?: (k: string) => string }> = {
@@ -403,7 +413,7 @@ export async function getStudentFacets(req: Request, user: AuthUser): Promise<Re
   if (!tabs.includes(tab)) return error("That list isn't open to you", 403);
   if (tab === "co_managed" || tab === "admin_co_managed") return json({ facets: {} });
   const scope = await buildScopeFilter(user, "Student");
-  const wanted = many(body?.fields, 20).filter((k) => k in FACET_FIELDS || k === "touch" || k === "missing");
+  const wanted = many(body?.fields, 20).filter((k) => k in FACET_FIELDS || k === "touch" || k === "missing" || k === "mt5");
   const facets: Record<string, { key: string; name: string; count: number }[]> = {};
   const teamNames = new Map((await loadTeams()).teams.map((t) => [t.id, t.name]));
   for (const field of wanted) {
@@ -412,6 +422,11 @@ export async function getStudentFacets(req: Request, user: AuthUser): Promise<Re
     if (field === "touch") {
       const [nothing, all] = await Promise.all([col("students").countDocuments(and(query, NOTHING_DONE)), col("students").countDocuments(query)]);
       facets.touch = [{ key: "untouched", name: "Nothing done", count: nothing }, { key: "touched", name: "Something done", count: all - nothing }];
+      continue;
+    }
+    if (field === "mt5") {
+      const [has, all] = await Promise.all([col("students").countDocuments(and(query, await mt5Filter("has"))), col("students").countDocuments(query)]);
+      facets.mt5 = [{ key: "none", name: "No MT5", count: all - has }, { key: "has", name: "Has MT5", count: has }];
       continue;
     }
     if (field === "missing") {
