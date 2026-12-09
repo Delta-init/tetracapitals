@@ -4,7 +4,6 @@ import { toObjectId } from "../lib/id";
 import type { AuthUser } from "../auth/middleware";
 import { productKey } from "../courses/lmsMapping";
 import { stoppedNow } from "../finance/commissionStops";
-import { rupeePartOf, rupeeFields } from "../finance/rupeePart";
 
 /* ────────────────────────────────────────────────────────────────────────────
    Loyalty commission (the user, 2026-12-05: "if the course sells anytime multiple or single guy get commission in
@@ -14,11 +13,15 @@ import { rupeePartOf, rupeeFields } from "../finance/rupeePart";
    commission changes, and it is paid whoever raised the payment, someone with no plan included.
 
    A loyalty credit is a commission credit like any other — position "Loyalty", level 0, `loyalty: true` — so it is
-   reported, approved and paid with the person's bonus month (finance's CS commission page), its rupee part counted
-   when the payment was in rupees (../finance/rupeePart.ts), corrected with the payment's amount
+   reported, approved and paid with the person's bonus month (finance's CS commission page), corrected with the payment's amount
    (../finance/commissionBase.ts), and taken back with the payment (creditCommission.ts reverseCommissionFor). Someone
    whose commission counting Delta finance has stopped gets none, and it is not made up later. A sales-close bonus credit
    (a CRM close) earns none, as it earns nobody commission.
+
+   Every currency the same way (the user, 2026-12-09: "any currency came it will convert to USD then commission
+   calculate then convert to AED"): what the student paid, in AED on the payment, turned into USD at 3.67; the % of that
+   in USD; shown and paid in AED (×3.67). A loyalty credit never has a rupee part — rupee payments included. Any % above
+   0, up to 100 (no 0.1–10% band since 2026-12-09: "remove this validation" — 0.08% is a real rate).
 
    Only a Super Admin changes the courses' loyalty rows (Admins read them) — on the Commission Plans page:
      POST /api/functions/getLoyaltyCommissionRules   → { rules, courses, people }
@@ -29,8 +32,9 @@ import { rupeePartOf, rupeeFields } from "../finance/rupeePart";
 
 export const LOYALTY_POSITION = "Loyalty";
 export const RULES = "loyalty_commission_rules";
-export const MIN_PCT = 0.1;
-export const MAX_PCT = 10;
+/** Any % above 0 (MIN_PCT is the step the form offers), up to 100 — a cap so 80 typed for 0.80 can't slip through. */
+export const MIN_PCT = 0.01;
+export const MAX_PCT = 100;
 const AED_PER_USD = 3.67;
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -71,8 +75,8 @@ export async function saveLoyaltyCommissionRule(req: Request, user: AuthUser): P
   const body: any = (await req.json().catch(() => null)) ?? {};
   const id = typeof body.id === "string" ? body.id.trim() : "";
   const pct = Number(body.percentage);
-  if (!Number.isFinite(pct) || pct < MIN_PCT || pct > MAX_PCT) return error(`The % must be between ${MIN_PCT} and ${MAX_PCT}`, 400);
-  const percentage = round2(pct);
+  if (!Number.isFinite(pct) || pct <= 0 || pct > MAX_PCT) return error(`The % must be above 0 and at most ${MAX_PCT}`, 400);
+  const percentage = Math.round(pct * 10000) / 10000;   // small rates (0.08%, 0.005%) kept as typed
   const key = productKey(body.course);
   if (!key) return error("Pick a course", 400);
   const tag: any = (await col("transaction_tags").find({ active: { $ne: false } }, { projection: { name: 1 } }).toArray()).find((t: any) => productKey(t.name) === key);
@@ -149,7 +153,6 @@ export async function loyaltyCreditsOf(tx: any, rules: any[], at = new Date().to
   if (!rules.length) return [];
   const { method, bonusType, tag } = await methodOf(tx);
   const base = loyaltyBaseOf(tx);
-  const rupee = rupeePartOf(tx);
   const studentOid = tx.student_id ? toObjectId(String(tx.student_id)) : null;
   const student: any = studentOid ? await col("students").findOne({ _id: studentOid }, { projection: { email: 1 } }) : null;
   return rules.map((r) => {
@@ -158,7 +161,6 @@ export async function loyaltyCreditsOf(tx: any, rules: any[], at = new Date().to
       transaction_id: String(tx._id), transaction_type: tx.type, method, bonus_type: bonusType, tag,
       level: 0, position: LOYALTY_POSITION, loyalty: true, loyalty_rule_id: String(r._id), loyalty_course: String(r.course ?? ""),
       percentage: pct, base_amount: base, full_amount: base, commission_usd: base * (pct / 100),
-      ...rupeeFields(rupee, base, base, pct),
       student_id: tx.student_id, student_name: tx.student_name, student_email: student?.email || null, txn_id: tx.transaction_id || null,
       initiator_id: tx.initiating_mentor_id || tx.primary_mentor_id || null, initiator_name: tx.initiating_mentor_name || tx.primary_mentor_name || null,
       requested_at: tx.requested_at, created_date: at, updated_date: at,

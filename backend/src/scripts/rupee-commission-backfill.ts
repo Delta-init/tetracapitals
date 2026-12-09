@@ -64,6 +64,7 @@ try {
     for (const c of credits) {
       const t = txs.get(String(c.transaction_id));
       if (!t) continue;
+      if (c.loyalty === true) continue;   // a loyalty credit is all in dollars (functions/loyaltyCommission.ts, 2026-12-09)
       const part = rupeePartOf(t);
       const base = Number(c.base_amount) || 0;
       const set = rupeeFields(part, base, Number(c.full_amount) || Math.abs(base), Number(c.percentage) || 0);

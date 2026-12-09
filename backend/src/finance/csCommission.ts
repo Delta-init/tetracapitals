@@ -447,6 +447,7 @@ async function stampRupeeParts(ids: unknown[], now: string): Promise<number> {
   if (!ids.length) return 0;
   const credits = (await col("commission_credits").find({
     _id: { $in: ids as any[] }, status: "accrued", from_pool: { $ne: true }, inr_share: { $exists: false }, transaction_id: { $exists: true, $ne: null },
+    loyalty: { $ne: true },   // all in dollars (functions/loyaltyCommission.ts)
   }).toArray()) as any[];
   const oids = [...new Set(credits.map((c) => String(c.transaction_id)))].map((id) => toObjectId(id)).filter(Boolean);
   if (!oids.length) return 0;

@@ -48,7 +48,8 @@ export async function commissionBaseChanges(transactionId: string, baseUsd: numb
     // A withdrawal's credit is negative: keep its sign.
     const newBase = base < 0 ? -Math.abs(baseUsd) : baseUsd;
     const had: RupeeFields = Object.fromEntries(RUPEE_KEYS.filter((k) => c[k] !== undefined).map((k) => [k, c[k]]));
-    const now: RupeeFields = rupeeFields(rupee, newBase, Math.abs(newBase) || 0, Number(c.percentage) || 0);
+    // A loyalty credit is all in dollars, whatever the payment was in (functions/loyaltyCommission.ts, 2026-12-09).
+    const now: RupeeFields = c.loyalty === true ? {} : rupeeFields(rupee, newBase, Math.abs(newBase) || 0, Number(c.percentage) || 0);
     // It had a rupee part and the request no longer has one: nought, not left as it was.
     const cleared: RupeeFields = Object.keys(had).length && !Object.keys(now).length ? { inr_share: 0, base_inr: 0, commission_inr: 0, commission_inr_usd: 0 } : {};
     const row: BaseChange = {

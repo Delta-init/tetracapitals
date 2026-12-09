@@ -42,8 +42,8 @@ export default function LoyaltyCommissionCard() {
   });
   const rules = data?.rules ?? [];
   const canEdit = !!data?.can_edit;
-  const minPct = data?.min_pct ?? 0.1;
-  const maxPct = data?.max_pct ?? 10;
+  // Any % above 0 (2026-12-09: "remove this validation"), up to the server's cap (100) so 80 typed for 0.80 can't slip through.
+  const maxPct = data?.max_pct ?? 100;
   const people = useMemo(() => (data?.people ?? []).map((p) => ({ value: p.id, label: `${p.name} · ${roleName(p.role)}${p.team ? ` · ${p.team}` : ''}` })), [data]);
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['loyalty-commission'] });
@@ -59,7 +59,7 @@ export default function LoyaltyCommissionCard() {
   });
 
   const pct = parseFloat(form?.percentage);
-  const pctOk = Number.isFinite(pct) && pct >= minPct && pct <= maxPct;
+  const pctOk = Number.isFinite(pct) && pct > 0 && pct <= maxPct;
   const ready = form && form.course && form.recipient_id && pctOk;
   const submit = () => ready && save.mutate({ id: form.id || undefined, course: form.course, recipient_id: form.recipient_id, percentage: pct, active: !!form.active });
   const toggle = (r) => save.mutate({ id: r.id, course: r.course, recipient_id: r.recipient_id, percentage: r.percentage, active: !r.active });
@@ -150,12 +150,12 @@ export default function LoyaltyCommissionCard() {
               </div>
               <div className="space-y-1.5">
                 <Label>% of what the student pays</Label>
-                <Input type="number" inputMode="decimal" min={minPct} max={maxPct} step="0.01" value={form.percentage}
+                <Input type="number" inputMode="decimal" min="0" max={maxPct} step="any" value={form.percentage}
                   onChange={(e) => setForm((f) => ({ ...f, percentage: e.target.value }))} placeholder="e.g. 1" />
                 <p className={`text-xs ${form.percentage !== '' && !pctOk ? 'text-red-600' : 'text-gray-500'}`}>
                   {form.percentage !== '' && !pctOk
-                    ? `Between ${minPct}% and ${maxPct}%.`
-                    : pctOk ? `On a payment of ${localFromAed(EXAMPLE_AED)}: ${localFromAed(EXAMPLE_AED * pct / 100, { decimals: true })}.` : `Between ${minPct}% and ${maxPct}%.`}
+                    ? (pct > maxPct ? `At most ${maxPct}%.` : 'Above 0%.')
+                    : pctOk ? `On a payment of ${localFromAed(EXAMPLE_AED)}: ${localFromAed(EXAMPLE_AED * pct / 100, { decimals: true })} — any currency is turned into USD, the % taken, and paid in AED.` : 'Any % above 0 — e.g. 0.08 or 1.'}
                 </p>
               </div>
               <label className="flex items-center gap-2 text-sm">
