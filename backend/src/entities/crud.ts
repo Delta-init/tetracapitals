@@ -12,6 +12,7 @@ import type { TeamIndex } from "../students/teams";
 import { stampFundingForFinance, kickFinanceFunding, financeLock, withFinance, WITH_FINANCE_MESSAGE, decisionRefusal, bonusMissing, depositReceiptMissing, meetingMentorMissing, dropServerFields, claimResubmit, releaseResubmit, bonusEdit, stampRequestMt5Email, keepRequestMt5Email, tidyStudentMt5Email, mt5EmailOf, MT5_EMAIL_INVALID } from "../finance/funding";
 import { seesClosedOnly, SALES_READ_ONLY } from "../students/closedBy";
 import { keepRequestMt5 } from "../students/mt5";
+import { refreshStudentCsNames } from "../students/csNames";
 
 // The built-in roles the registry policies are written in terms of. Roles
 // created at runtime via Role Management (e.g. "cs_manager") are NOT in this
@@ -375,6 +376,8 @@ export async function updateEntity(req: Request, entityName: string, id: string)
     }
   }
   await col(ctx.cfg.collection).updateOne({ _id: oid }, { $set: data });
+  // A renamed account: its students show the new name (students/csNames.ts, 2026-12-10).
+  if (entityName === "User" && "full_name" in data) await refreshStudentCsNames([String(oid)], true);
   const doc = await col(ctx.cfg.collection).findOne({ _id: oid });
   if (!doc) return notFound();
   await recordHistory(history);

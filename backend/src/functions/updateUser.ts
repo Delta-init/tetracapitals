@@ -2,6 +2,7 @@ import { col } from "../db";
 import { json, error, forbidden } from "../lib/response";
 import { serialize, toObjectId } from "../lib/id";
 import type { AuthUser } from "../auth/middleware";
+import { refreshStudentCsNames } from "../students/csNames";
 
 const ALLOWED = new Set(["super_admin", "admin", "broker_admin", "academic_head", "cs_manager"]);
 
@@ -43,6 +44,8 @@ export async function updateUser(req: Request, caller: AuthUser): Promise<Respon
   }
   patch.updated_date = new Date().toISOString();
   await col("users").updateOne({ _id: oid }, { $set: patch });
+  // A new name goes onto their students too (2026-12-10) — the name each student shows, here and in the LMS.
+  if ("full_name" in patch) await refreshStudentCsNames([String(oid)], true);
   if (emailChange) {
     await col("logs").insertOne({
       timestamp: patch.updated_date,
