@@ -478,6 +478,7 @@ export default function Personnel() {
           onClose={handleClose}
           allUsers={allUsers}
           limited={currentUser?.app_role === 'cs_manager'}
+          canEditEmail={['super_admin', 'admin'].includes(currentUser?.app_role)}
         />
       )}
 

@@ -644,6 +644,7 @@ export default function MasterAdmin() {
         <PersonnelForm
           user={personnelForm.user}
           allUsers={users}
+          canEditEmail={['super_admin', 'admin'].includes(currentUser?.app_role)}
           onSubmit={(formData) => {
             if (personnelForm.user) {
               const { password, ...rest } = formData;

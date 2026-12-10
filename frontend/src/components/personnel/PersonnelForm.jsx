@@ -21,7 +21,7 @@ import SearchableSelect from '@/components/common/SearchableSelect';
 
 // `limited` (a CS Manager editing a CS, 2026-10-13): the name, 3CX extension, Up Head and No new students only — the
 // server takes nothing else from them.
-export default function PersonnelForm({ user, onSubmit, onClose, allUsers, limited = false }) {
+export default function PersonnelForm({ user, onSubmit, onClose, allUsers, limited = false, canEditEmail = false }) {
   const isCreate = !user;
   const [formData, setFormData] = useState({
     full_name: '',
@@ -179,9 +179,13 @@ export default function PersonnelForm({ user, onSubmit, onClose, allUsers, limit
               value={formData.email}
               onChange={(e) => setFormData({ ...formData, email: e.target.value })}
               required
-              disabled={!!user}
+              disabled={!!user && !canEditEmail}
             />
-            {user && <p className="text-xs text-gray-500 mt-1">Email cannot be changed</p>}
+            {/* A Super Admin or Admin changes a login's email (2026-12-10); their id — students, commission — stays. */}
+            {user && !canEditEmail && <p className="text-xs text-gray-500 mt-1">Only a Super Admin or Admin changes the email</p>}
+            {user && canEditEmail && formData.email.trim().toLowerCase() !== String(user.email || '').trim().toLowerCase() && (
+              <p className="text-xs text-amber-600 mt-1">They sign in with the new email from now on. Change it in Root, HRMS and the LMS too — they find this person by email.</p>
+            )}
           </div>
 
           <div>
