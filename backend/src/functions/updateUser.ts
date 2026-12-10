@@ -14,11 +14,11 @@ export async function updateUser(req: Request, caller: AuthUser): Promise<Respon
   // Forbid password_hash being set through this path; require explicit password endpoint
   let { password_hash, _id, id, ...patch } = body.userData ?? {};
   // A CS Manager (2026-10-13): only a CS account, and only its name, 3CX extension, Up Head (its team) and whether it
-  // takes new students — never the role, email, commission plan or status.
+  // takes new students — never the role, commission plan or status. Its email too since 2026-12-10.
   if (caller.app_role === "cs_manager") {
     const target: any = await col("users").findOne({ _id: oid }, { projection: { app_role: 1 } });
     if (target?.app_role !== "cs") return forbidden("A CS Manager edits CS accounts only");
-    const MAY = ["full_name", "extension", "extension_source", "up_head_id", "up_head_name", "no_auto_assign"];
+    const MAY = ["full_name", "email", "extension", "extension_source", "up_head_id", "up_head_name", "no_auto_assign"];
     patch = Object.fromEntries(Object.entries(patch).filter(([k]) => MAY.includes(k)));
   }
   // The email (2026-12-10): a Super Admin or Admin changes it — a valid address, lower-cased, nobody else's. The id stays,
@@ -32,7 +32,7 @@ export async function updateUser(req: Request, caller: AuthUser): Promise<Respon
     if (to === from) {
       delete patch.email;
     } else {
-      if (!["super_admin", "admin"].includes(caller.app_role)) return forbidden("Only a Super Admin or Admin changes the email");
+      if (!["super_admin", "admin", "cs_manager"].includes(caller.app_role)) return forbidden("Only a Super Admin, Admin or CS Manager changes the email");
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) return error("Enter a valid email", 400);
       const esc = to.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const taken: any = await col("users").findOne({ _id: { $ne: oid }, email: { $regex: `^\\s*${esc}\\s*$`, $options: "i" } }, { projection: { full_name: 1 } });

@@ -181,8 +181,8 @@ export default function PersonnelForm({ user, onSubmit, onClose, allUsers, limit
               required
               disabled={!!user && !canEditEmail}
             />
-            {/* A Super Admin or Admin changes a login's email (2026-12-10); their id — students, commission — stays. */}
-            {user && !canEditEmail && <p className="text-xs text-gray-500 mt-1">Only a Super Admin or Admin changes the email</p>}
+            {/* A Super Admin, Admin or CS Manager (CS accounts) changes a login's email (2026-12-10); their id — students, commission — stays. */}
+            {user && !canEditEmail && <p className="text-xs text-gray-500 mt-1">Only a Super Admin, Admin or CS Manager changes the email</p>}
             {user && canEditEmail && formData.email.trim().toLowerCase() !== String(user.email || '').trim().toLowerCase() && (
               <p className="text-xs text-amber-600 mt-1">They sign in with the new email from now on. Change it in Root, HRMS and the LMS too — they find this person by email.</p>
             )}

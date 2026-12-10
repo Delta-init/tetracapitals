@@ -4,7 +4,7 @@ import { json, error, forbidden } from "../lib/response";
 import { toObjectId } from "../lib/id";
 import type { AuthUser } from "../auth/middleware";
 
-const ALLOWED = new Set(["super_admin", "admin"]);
+const ALLOWED = new Set(["super_admin", "admin", "cs_manager"]);
 
 /**
  * POST /api/functions/resetUserPassword
@@ -22,7 +22,7 @@ const ALLOWED = new Set(["super_admin", "admin"]);
  * log details — only that a reset happened.
  */
 export async function resetUserPassword(req: Request, caller: AuthUser): Promise<Response> {
-  if (!ALLOWED.has(caller.app_role)) return forbidden("Only super_admin / admin can reset passwords");
+  if (!ALLOWED.has(caller.app_role)) return forbidden("Only a Super Admin, Admin or CS Manager resets passwords");
 
   const body: any = await req.json().catch(() => null);
   if (!body) return error("Body required", 400);
@@ -36,11 +36,14 @@ export async function resetUserPassword(req: Request, caller: AuthUser): Promise
   if (!oid) return error("Invalid userId", 400);
   const target = await col("users").findOne({ _id: oid });
   if (!target) return error("User not found", 404);
+  // A CS Manager (2026-12-10): a CS account's password only — never switching an account on.
+  const csManager = caller.app_role === "cs_manager";
+  if (csManager && (target as any).app_role !== "cs") return forbidden("A CS Manager resets CS accounts' passwords only");
 
   const password_hash = await bcrypt.hash(newPassword, 10);
   const now = new Date().toISOString();
   const wasOff = (target as any).status === "inactive";
-  const switchOn = wasOff && body.activate === true;
+  const switchOn = wasOff && body.activate === true && !csManager;
   await col("users").updateOne(
     { _id: oid },
     { $set: {

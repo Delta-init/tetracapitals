@@ -155,7 +155,7 @@ export default function Personnel() {
       userId: resetPasswordUser.id,
       newPassword: resetPasswordValue,
       userName: resetPasswordUser.full_name,
-      activate: isOff(resetPasswordUser) && resetActivate,
+      activate: canSwitch && isOff(resetPasswordUser) && resetActivate,
     });
   };
 
@@ -448,7 +448,8 @@ export default function Personnel() {
                             <LogIn className="h-4 w-4" />
                           </Button>
                         )}
-                        {['super_admin', 'admin'].includes(currentUser.app_role) && (
+                        {/* …and a CS Manager for a CS account (2026-12-10; the server checks it too) */}
+                        {(['super_admin', 'admin'].includes(currentUser.app_role) || (currentUser.app_role === 'cs_manager' && user.app_role === 'cs')) && (
                           <Button
                             variant="ghost"
                             size="sm"
@@ -478,7 +479,7 @@ export default function Personnel() {
           onClose={handleClose}
           allUsers={allUsers}
           limited={currentUser?.app_role === 'cs_manager'}
-          canEditEmail={['super_admin', 'admin'].includes(currentUser?.app_role)}
+          canEditEmail={['super_admin', 'admin', 'cs_manager'].includes(currentUser?.app_role)}
         />
       )}
 
