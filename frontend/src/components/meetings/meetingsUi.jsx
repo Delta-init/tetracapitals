@@ -32,7 +32,7 @@ export function MeetingStatusBadge({ status }) {
   const s = MEETING_STATUS[status] ?? MEETING_STATUS.upcoming;
   return <span className={`inline-flex whitespace-nowrap rounded-full border px-2 py-0.5 text-xs font-medium ${s.cls}`}>{s.label}</span>;
 }
-export const CATEGORY = { course_pitch: 'Course pitch', overview: 'Overview', other: 'Other' };
+export const CATEGORY = { course_pitch: 'Course pitch', overview: 'Overview', other: 'Other', course_upgrade: 'Course Upgradation', overall_assessment: 'Overall assessment' };
 
 /** What goes with a filled outcome, as rows of [label, value]. */
 export function outcomeDetails(o) {

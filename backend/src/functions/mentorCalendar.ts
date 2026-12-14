@@ -160,7 +160,7 @@ export async function bookMentorMeeting(req: Request, user: AuthUser): Promise<R
         mentorEmail,
         title: str(body?.title, 200),
         kind: str(body?.kind, 20),
-        // What it's for (2026-10-25): course_pitch | overview | other, or none.
+        // What it's for (2026-10-25): course_pitch | overview | other | course_upgrade | overall_assessment, or none.
         category: str(body?.category, 20),
         // A Course Upgradation meeting's course (2026-11-09).
         course: str(body?.category, 20) === "course_upgrade" ? str(body?.course, 60) : undefined,

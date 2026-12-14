@@ -17,7 +17,7 @@ import { cn } from '@/lib/utils';
 export const NOT_LISTED = { none: true };
 const TZ = 'Asia/Dubai';
 const when = (iso) => new Date(iso).toLocaleString('en-GB', { timeZone: TZ, weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true });
-const CATEGORY = { course_pitch: 'Course pitch', overview: 'Overview', other: 'Other', course_upgrade: 'Course Upgradation' };
+const CATEGORY = { course_pitch: 'Course pitch', overview: 'Overview', other: 'Other', course_upgrade: 'Course Upgradation', overall_assessment: 'Overall Assessment' };
 
 export default function PaymentMeetingPicker({ studentId, mentorId, mentorName, value, onChange }) {
   const q = useQuery({

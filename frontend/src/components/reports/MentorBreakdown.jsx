@@ -19,7 +19,7 @@ import { cn } from '@/lib/utils';
 const fn = async (name, body) => (await base44.functions.invoke(name, body)).data;
 const when = (iso) => (iso ? new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Dubai' }) : '—');
 const usd = (v) => `$${(Number(v) || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
-const CATEGORY = { course_pitch: 'Course pitch', overview: 'Overview', other: 'Other', '': 'No category' };
+const CATEGORY = { course_pitch: 'Course pitch', overview: 'Overview', overall_assessment: 'Overall assessment', other: 'Other', '': 'No category' };
 const STATUS_TONE = { attended: 'bg-emerald-50 text-emerald-700', missed: 'bg-amber-50 text-amber-700', cancelled: 'bg-rose-50 text-rose-700', booked: 'bg-sky-50 text-sky-700' };
 
 export const KIND_TITLE = {
@@ -228,7 +228,7 @@ export function MeetingsTab({ from, to }) {
   const byMentor = useMemo(() => {
     const m = new Map();
     for (const r of all) {
-      const x = m.get(r.mentor) ?? { mentor: r.mentor, total: 0, cancelled: 0, course_pitch: 0, overview: 0, other: 0, '': 0 };
+      const x = m.get(r.mentor) ?? { mentor: r.mentor, total: 0, cancelled: 0, course_pitch: 0, overview: 0, overall_assessment: 0, other: 0, '': 0 };
       x.total++;
       if (r.cancelled) x.cancelled++; else x[r.category ?? ''] = (x[r.category ?? ''] || 0) + 1;
       m.set(r.mentor, x);
@@ -239,13 +239,13 @@ export function MeetingsTab({ from, to }) {
   const set = (f) => setFilter({ mentor: '', category: null, cancelled: null, ...f });
   const count = (n, f, tone) => <Opens value={n} onOpen={() => set(f)} className={tone} />;
   if (q.isLoading || q.error || (q.data?.lms && !q.data.lms.available)) return <DetailTable kind="meetings" {...q} />;
-  const t = byMentor.reduce((s, x) => { for (const k of ['total', 'cancelled', 'course_pitch', 'overview', 'other', '']) s[k] += x[k] || 0; return s; }, { total: 0, cancelled: 0, course_pitch: 0, overview: 0, other: 0, '': 0 });
+  const t = byMentor.reduce((s, x) => { for (const k of ['total', 'cancelled', 'course_pitch', 'overview', 'overall_assessment', 'other', '']) s[k] += x[k] || 0; return s; }, { total: 0, cancelled: 0, course_pitch: 0, overview: 0, overall_assessment: 0, other: 0, '': 0 });
   const filtered = filter.mentor || filter.category !== null || filter.cancelled !== null;
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-6">
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-7">
         {[['Meetings', t.total, {}], ['Held or booked', t.total - t.cancelled, { cancelled: false }], ['Cancelled', t.cancelled, { cancelled: true }],
-          ['Course pitch', t.course_pitch, { category: 'course_pitch' }], ['Overview', t.overview, { category: 'overview' }], ['Other', t.other, { category: 'other' }]].map(([l, v, f]) => (
+          ['Course pitch', t.course_pitch, { category: 'course_pitch' }], ['Overview', t.overview, { category: 'overview' }], ['Overall assessment', t.overall_assessment, { category: 'overall_assessment' }], ['Other', t.other, { category: 'other' }]].map(([l, v, f]) => (
           <button key={l} type="button" onClick={() => set(f)} className="text-left">
             <Card className="transition-colors hover:border-brand-navy/40"><CardContent className="p-4"><p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">{l}</p><p className="mt-1 text-2xl font-bold text-slate-900">{v}</p></CardContent></Card>
           </button>
@@ -254,16 +254,17 @@ export function MeetingsTab({ from, to }) {
       <Card className="overflow-hidden"><CardContent className="overflow-x-auto p-0">
         <table className="w-full text-sm">
           <thead className="bg-slate-50 text-left text-[11px] uppercase tracking-wider text-slate-500">
-            <tr>{['Mentor', 'Meetings', 'Course pitch', 'Overview', 'Other', 'No category', 'Cancelled'].map(h => <th key={h} className="whitespace-nowrap px-3 py-3 font-semibold">{h}</th>)}</tr>
+            <tr>{['Mentor', 'Meetings', 'Course pitch', 'Overview', 'Overall assessment', 'Other', 'No category', 'Cancelled'].map(h => <th key={h} className="whitespace-nowrap px-3 py-3 font-semibold">{h}</th>)}</tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {!byMentor.length && <tr><td colSpan={7} className="px-4 py-10 text-center text-slate-400">No meetings in these dates.</td></tr>}
+            {!byMentor.length && <tr><td colSpan={8} className="px-4 py-10 text-center text-slate-400">No meetings in these dates.</td></tr>}
             {byMentor.map(x => (
               <tr key={x.mentor} className={cn('hover:bg-slate-50', filter.mentor === x.mentor && 'bg-slate-50')}>
                 <td className="px-3 py-2.5 font-medium text-slate-900">{x.mentor || '—'}</td>
                 <td className="px-3 py-2.5">{count(x.total, { mentor: x.mentor }, 'font-semibold')}</td>
                 <td className="px-3 py-2.5">{count(x.course_pitch, { mentor: x.mentor, category: 'course_pitch' })}</td>
                 <td className="px-3 py-2.5">{count(x.overview, { mentor: x.mentor, category: 'overview' })}</td>
+                <td className="px-3 py-2.5">{count(x.overall_assessment, { mentor: x.mentor, category: 'overall_assessment' })}</td>
                 <td className="px-3 py-2.5">{count(x.other, { mentor: x.mentor, category: 'other' })}</td>
                 <td className="px-3 py-2.5">{count(x[''], { mentor: x.mentor, category: '' })}</td>
                 <td className="px-3 py-2.5">{count(x.cancelled, { mentor: x.mentor, cancelled: true }, 'text-rose-600')}</td>

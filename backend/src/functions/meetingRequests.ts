@@ -26,7 +26,7 @@ import { IS_STUDENT } from "../students/notStudent";
 /** Who asks rather than books. */
 export const ASKS_FOR_MEETINGS = new Set(["senior_mentor", "junior_mentor", "subjunior_mentor"]);
 const ADMINS = new Set(["super_admin", "admin"]);
-const CATEGORIES = new Set(["course_pitch", "overview", "other", "course_upgrade"]);
+const CATEGORIES = new Set(["course_pitch", "overview", "other", "course_upgrade", "overall_assessment"]);
 const REMIND_AFTER_MS = 4 * 3600_000;
 const str = (v: unknown, max = 2000) => String(v ?? "").trim().slice(0, max);
 const nowIso = () => new Date().toISOString();
@@ -189,7 +189,7 @@ export async function createMeetingRequest(req: Request, user: AuthUser): Promis
   return json({ ok: true, request: out({ ...doc, _id: ins.insertedId }) });
 }
 
-const LABEL: Record<string, string> = { course_pitch: "Course Pitch", overview: "Overview", other: "Other", course_upgrade: "Course Upgradation" };
+const LABEL: Record<string, string> = { course_pitch: "Course Pitch", overview: "Overview", other: "Other", course_upgrade: "Course Upgradation", overall_assessment: "Overall Assessment" };
 const labelOf = (c: string, course = "") => (c === "course_upgrade" && course ? `Course Upgradation (${course})` : LABEL[c] ?? c);
 
 /**

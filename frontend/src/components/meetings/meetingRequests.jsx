@@ -26,7 +26,7 @@ import { STAGE_LABEL } from '@/components/meetings/meetingStage';
 
 export const ASKS_FOR_MEETINGS = ['senior_mentor', 'junior_mentor', 'subjunior_mentor'];
 export const DECIDES_MEETINGS = ['cs', 'cs_manager', 'super_admin', 'admin'];
-export const MEETING_CATEGORIES = [['course_pitch', 'Course Pitch'], ['overview', 'Overview'], ['course_upgrade', 'Course Upgradation'], ['other', 'Other']];
+export const MEETING_CATEGORIES = [['course_pitch', 'Course Pitch'], ['overview', 'Overview'], ['course_upgrade', 'Course Upgradation'], ['overall_assessment', 'Overall Assessment'], ['other', 'Other']];
 export const CATEGORY_LABEL = Object.fromEntries(MEETING_CATEGORIES);
 /** The courses a Course Upgradation meeting is about (the portal's course products). */
 export const UPGRADE_COURSES = ['DWT', 'MSNR', 'DSLP', 'DSLP PRO', 'DQMP', 'DGMP'];

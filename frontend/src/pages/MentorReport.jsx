@@ -126,7 +126,7 @@ function MentorReviews({ m, from, to }) {
 }
 
 /** The meetings by category (2026-10-25, LMS): "Pitch 2 · Overview 1 · Other 1 · — 1". */
-const meetingCats = (r) => [['Pitch', r.mCoursePitch], ['Overview', r.mOverview], ['Other', r.mOther], ['—', r.mNone]]
+const meetingCats = (r) => [['Pitch', r.mCoursePitch], ['Overview', r.mOverview], ['Upgrade', r.mCourseUpgrade], ['Assessment', r.mOverallAssessment], ['Other', r.mOther], ['—', r.mNone]]
   .filter(([, v]) => v > 0).map(([l, v]) => `${l} ${v}`).join(' · ');
 
 
@@ -214,7 +214,7 @@ export default function MentorReport() {
   const needle = q.trim().toLowerCase();
   const rows = useMemo(() => (data?.mentors ?? []).filter(m => !needle || `${m.name} ${m.email}`.toLowerCase().includes(needle)), [data, needle]);
   const sum = useMemo(() => {
-    const t = { held: 0, classes: 0, classesCancelled: 0, bookings: 0, bookingsCancelled: 0, attended: 0, missed: 0, meetings: 0, meetingsCancelled: 0, mCoursePitch: 0, mOverview: 0, mOther: 0, mNone: 0, reviews: 0, ratingSum: 0, commission_usd: 0,
+    const t = { held: 0, classes: 0, classesCancelled: 0, bookings: 0, bookingsCancelled: 0, attended: 0, missed: 0, meetings: 0, meetingsCancelled: 0, mCoursePitch: 0, mOverview: 0, mCourseUpgrade: 0, mOverallAssessment: 0, mOther: 0, mNone: 0, reviews: 0, ratingSum: 0, commission_usd: 0,
       lateJoins: 0, lateMinutes: 0, notJoined: 0, lateClockIns: 0, lateClockInMinutes: 0, daysPresent: 0 };
     for (const m of rows) {
       for (const k of Object.keys(t)) if (k !== 'ratingSum') t[k] += Number(m.total?.[k]) || 0;
