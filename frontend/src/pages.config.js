@@ -91,6 +91,7 @@ import Teams from './pages/Teams';
 import TeamDetail from './pages/TeamDetail';
 import InactivityTransfers from './pages/InactivityTransfers';
 import StudentWorkflow from './pages/StudentWorkflow';
+import Mt5Calls from './pages/Mt5Calls';
 import StudentFollowups from './pages/StudentFollowups';
 import OverdueFollowups from './pages/OverdueFollowups';
 import StudentCalls from './pages/StudentCalls';
@@ -179,6 +180,7 @@ export const PAGES = {
     "TeamDetail": TeamDetail,
     "InactivityTransfers": InactivityTransfers,
     "StudentWorkflow": StudentWorkflow,
+    "Mt5Calls": Mt5Calls,
     "StudentFollowups": StudentFollowups,
     "OverdueFollowups": OverdueFollowups,
     "NotOnboarded": NotOnboarded,

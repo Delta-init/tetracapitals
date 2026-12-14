@@ -110,7 +110,7 @@ export default function Layout({ children, currentPageName }) {
   // The Sales role's home is the students they closed, not the Dashboard (nothing there is theirs).
   const navigate = useNavigate();
   useEffect(() => {
-    if (readsClosedOnly(currentUser) && currentPageName === 'Dashboard') navigate(createPageUrl('Students'), { replace: true });
+    if (readsClosedOnly(currentUser) && !ROLE_HOME[currentUser?.app_role] && currentPageName === 'Dashboard') navigate(createPageUrl('Students'), { replace: true });
     // A role with a home of its own (a broker admin: MT5 Approvals) starts there.
     const home = ROLE_HOME[currentUser?.app_role];
     if (home && currentPageName === 'Dashboard') navigate(createPageUrl(home), { replace: true });
@@ -232,6 +232,8 @@ export default function Layout({ children, currentPageName }) {
     if (item.name === 'MentorReport' && item.roles.includes(currentUser?.app_role)) return true;
     // …and My KPIs (2026-11-09): made after the roles' page lists, so for everyone it's made for.
     if (item.name === 'MyKpis' && item.roles.includes(currentUser?.app_role)) return true;
+    // …and MT5 calls (2026-12-13): made after the roles' page lists, so for everyone it's made for.
+    if (item.name === 'Mt5Calls' && item.roles.includes(currentUser?.app_role)) return true;
     // …and Not joined yet and Message Logs (2026-10-29): made after the roles' page lists, so for everyone they're made for.
     if (['LiveNotJoined', 'MessageLogs', 'MeetingRequests'].includes(item.name) && item.roles.includes(currentUser?.app_role)) return true;
     // …and Personnel for Chief Mentors (2026-11-17): their own team's members, to see and View as.

@@ -60,7 +60,7 @@ import {
   BookCheck,
   ClipboardCheck,
   Repeat,
-  Coins, BadgeAlert, UserX, Workflow , Award , MessagesSquare, GitMerge } from 'lucide-react';
+  Coins, BadgeAlert, UserX, Workflow , Award , MessagesSquare, GitMerge, CalendarClock } from 'lucide-react';
 
 // "StudentLogHistoryPage" -> "Student Log History", "AIInsights" -> "AI Insights"
 export const humanize = (name = '') =>
@@ -169,6 +169,9 @@ export const NAV_ITEMS = [
   { name: 'InactivityTransfers', page: 'InactivityTransfers', icon: Hourglass, roles: ['super_admin', 'admin'] },
   // Where the students that came in went (2026-10-20): admins everything, a CS Manager their location, a team leader their team.
   { name: 'StudentWorkflow', label: 'Student workflow', page: 'StudentWorkflow', icon: Workflow, roles: ['super_admin', 'admin', 'academic_head', 'chief_mentor', 'cs_manager', 'senior_mentor', 'junior_mentor', 'subjunior_mentor'] },
+  // MT5 calls (2026-12-13): the CS side books a call for a new student's MT5 account, the MT5 Desk makes it
+  // (backend students/mt5Calls.ts). For CSs and the desk whatever their role's page list says (Layout.jsx).
+  { name: 'Mt5Calls', label: 'MT5 calls', page: 'Mt5Calls', icon: CalendarClock, roles: ['super_admin', 'admin', 'academic_head', 'chief_mentor', 'cs', 'cs_manager', 'mt5_desk'], notForSales: true },
   { name: 'StudentTags', label: 'Student Tags', page: 'StudentTags', icon: Tags, roles: ['super_admin', 'admin', 'broker_admin', 'academic_head', 'finance_admin'] },
   { name: 'MT5Accounts', hidden: true, page: 'MT5Accounts', icon: CandlestickChart, roles: ['super_admin', 'admin', 'broker_admin', 'academic_head', 'junior_mentor', 'chief_mentor', 'senior_mentor'] },
   { name: 'FundingActivities', page: 'MyFundingRequests', icon: Wallet, roles: ['chief_mentor', 'senior_mentor', 'junior_mentor', 'assistance'] },
@@ -222,7 +225,7 @@ export const NESTED_GROUPS = {
 export const GROUP_OF = {
   Dashboard: 'Overview', MyWallet: 'Overview', TeamDashboard: 'Overview', Teams: 'Overview', ActivityTracker: 'Overview', AIInsights: 'Overview', Leaderboard: 'Overview', InstructorReviews: 'Overview', Reminders: 'Overview', MentorReport: 'Overview', MyKpis: 'Overview', MentorLeaderboard: 'Overview', MeetingsReport: 'Overview', MentorPerformance: 'Overview', MentorTraining: 'Overview',
   Personnel: 'People & Access', RolesManagement: 'People & Access', Hierarchy: 'People & Access', AcademicCounselors: 'People & Access', MasterAdmin: 'People & Access',
-  Students: 'Students', DuplicateStudents: 'Students', CourseUpgrades: 'Students', NotOnboarded: 'Students', InactiveStudents: 'Students', BalancePayments: 'Students', StudentFollowups: 'Students', OverdueFollowups: 'Students', StudentCalls: 'Students', ClassCompletions: 'Students', LiveNotJoined: 'Students', MessageLogs: 'Students', MeetingsDone: 'Students', WhatsApp: 'Students', MentorCalendar: 'Students', MeetingRequests: 'Students', Programs: 'Students', SupportTickets: 'Students', LmsRequests: 'Students', Exams: 'Students', ZohoInvoices: 'Students', StudentLogs: 'Students', StudentLogHistoryPage: 'Students', MyStudentRequests: 'Students', StudentRequestApprovals: 'Students', RetentionManagement: 'Students', DrawAdminStudents: 'Students', MT5Accounts: 'Students', InactivityTransfers: 'Students', StudentWorkflow: 'Students', StudentTags: 'Students',
+  Students: 'Students', DuplicateStudents: 'Students', CourseUpgrades: 'Students', NotOnboarded: 'Students', InactiveStudents: 'Students', BalancePayments: 'Students', StudentFollowups: 'Students', OverdueFollowups: 'Students', StudentCalls: 'Students', ClassCompletions: 'Students', LiveNotJoined: 'Students', MessageLogs: 'Students', MeetingsDone: 'Students', WhatsApp: 'Students', MentorCalendar: 'Students', MeetingRequests: 'Students', Programs: 'Students', SupportTickets: 'Students', LmsRequests: 'Students', Exams: 'Students', ZohoInvoices: 'Students', StudentLogs: 'Students', StudentLogHistoryPage: 'Students', MyStudentRequests: 'Students', StudentRequestApprovals: 'Students', RetentionManagement: 'Students', DrawAdminStudents: 'Students', MT5Accounts: 'Students', InactivityTransfers: 'Students', StudentWorkflow: 'Students', StudentTags: 'Students', Mt5Calls: 'Students',
   FundingActivities: 'Funding', FundingRequests: 'Funding', BonusApprovals: 'Funding', NotCreditedYet: 'Funding', PaymentLinks: 'Funding', Transactions: 'Funding', TransactionTags: 'Funding',
   CommissionPlans: 'Commission', BonusCommissionReports: 'Commission', DepositCommissionReports: 'Commission', CommissionTools: 'Commission', Commissions: 'Commission', QuarterClosing: 'Commission', MonthlyClosing: 'Commission', DailyPayouts: 'Commission', MyCommissionHistory: 'Commission', MyTargets: 'Commission', TargetsManagement: 'Commission',
   DepositReport: 'Reports', WithdrawalReport: 'Reports', FundingRequestReport: 'Reports', BonusReport: 'Reports', CommissionReport: 'Reports', Reports: 'Reports', CommissionReports: 'Reports',
@@ -243,6 +246,8 @@ export const ROLE_ONLY_PAGES = {
   senior_mentor: MENTOR_PAGES,
   junior_mentor: MENTOR_PAGES,
   subjunior_mentor: MENTOR_PAGES,
+  // The MT5 Desk (2026-12-13): its call list and nothing else.
+  mt5_desk: ['Mt5Calls'],
   broker_admin: ['BonusApprovals', 'Tickets', 'DepositReport', 'WithdrawalReport', 'FundingRequestReport', 'BonusReport', 'Reports', 'CommissionReports', 'StudentDetail', 'ReportTransactionDetails', 'Reminders', 'MyWallet'],
 };
 /**
@@ -254,7 +259,7 @@ export const HRMS_DGO_POINTS_URL = `${(import.meta.env.VITE_HRMS_URL || 'https:/
 export const showsDgoPointsLink = (role) => !!role && role !== 'broker_admin';
 
 /** Where such a role starts instead of the Dashboard. */
-export const ROLE_HOME = { broker_admin: 'BonusApprovals' };
+export const ROLE_HOME = { broker_admin: 'BonusApprovals', mt5_desk: 'Mt5Calls' };
 const roleOnlyBlocks = (role, name) => {
   const only = ROLE_ONLY_PAGES[role];
   if (!only || !name) return false;

@@ -37,6 +37,8 @@ import { getLedgerBreakdown } from "./commissionLedgerBreakdown";
 import { getDashboardCsPending, getDashboardCsReport, getDashboardMentorPending } from "./dashboardPending";
 import { getMyReminders, getStudentReminders, saveReminder, setReminderDone, deleteReminder, getTeamReminders, getReminderTeamScope } from "./reminders";
 import { getStudentWorkflow, getStudentWorkflowStudents } from "./studentWorkflow";
+import { getMt5Needs, listMt5CallsFn, listMt5Desk, getStudentMt5Calls, bookMt5CallFn, saveMt5CallOutcome } from "./mt5Calls";
+import { isMt5Desk } from "../students/mt5Calls";
 import { setEnrolment, setStudentPriority, getLmsEnrolment, syncLmsEnrolmentNow } from "./studentEnrolment";
 import { updateStudentDetails } from "./studentDetails";
 import { getOnboardingDraft, setOnboarding } from "./studentOnboarding";
@@ -193,6 +195,13 @@ const AUTHED: Record<string, AuthedHandler> = {
   // The student workflow chart, and the students behind a box (2026-10-20)
   getStudentWorkflow,
   getStudentWorkflowStudents,
+  // MT5 calls (2026-12-13): the CS books, the MT5 Desk calls and fills in the account (students/mt5Calls.ts).
+  getMt5Needs,
+  listMt5Calls: listMt5CallsFn,
+  listMt5Desk,
+  getStudentMt5Calls,
+  bookMt5Call: bookMt5CallFn,
+  saveMt5CallOutcome,
   updateStudentDetails,
   getOnboardingDraft,
   setOnboarding,
@@ -392,7 +401,8 @@ export async function invokeFunction(req: Request, name: string): Promise<Respon
     const user = await getAuthUser(req);
     if (!user) return unauthorized();
     // The Sales role reads (students/closedBy.ts) — whatever a function would otherwise let anyone signed in do.
-    if (!salesMayCall(name) && (await seesClosedOnly(user))) return forbidden(SALES_READ_ONLY);
+    // The MT5 Desk (students/mt5Calls.ts) is locked down the same way, and may besides say how its calls went.
+    if (!salesMayCall(name) && !(name === "saveMt5CallOutcome" && isMt5Desk(user)) && (await seesClosedOnly(user))) return forbidden(SALES_READ_ONLY);
     return AUTHED[name](req, user);
   }
   if (AUTHED_NOBODY[name]) {

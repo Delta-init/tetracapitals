@@ -23,6 +23,7 @@ import ReminderDialog from "@/components/reminders/ReminderDialog";
 import { EditDetailsButton } from "@/components/students/EditDetails";
 import MT5AccountSection from "../components/students/MT5AccountSection";
 import { Mt5Logins } from "../components/students/mt5Accounts";
+import { StudentMt5CallCard } from "@/components/students/mt5Calls";
 import CourseFeesCard from "../components/students/CourseFeesCard";
 import ZohoInvoicesCard from "../components/students/ZohoInvoicesCard";
 import StudentCoursesCard from "../components/students/StudentCoursesCard";
@@ -505,6 +506,12 @@ export default function StudentDetail() {
                     <label className="text-sm font-medium text-gray-500">MT5 Account</label>
                     <Mt5Logins studentId={student.id} />
                   </div>
+
+                  {/* Their MT5 call (2026-12-13): booked by the CS side with the MT5 Desk — only while they have no MT5 account */}
+                  <StudentMt5CallCard
+                    student={student}
+                    canBook={!salesOnly && ['cs', 'cs_manager', 'chief_mentor', 'super_admin', 'admin', 'academic_head'].includes(currentUser?.app_role)}
+                  />
 
                   {/* The language they study in, from their close in the sales CRM (or set here) */}
                   <div>

@@ -25,12 +25,15 @@ import { startPaymentVerifyWorker } from "./functions/paymentVerification";
 import { startLiveNotJoinedPushWorker } from "./students/liveNotJoinedPush";
 import { callLms } from "./lib/lms";
 import { ensureSalesRole } from "./students/closedBy";
+import { ensureMt5DeskRole, startMt5CallReminderWorker } from "./students/mt5Calls";
 
 async function main() {
   await connectDb();
   await ensureIndexes();
   // The Sales role (the students they closed, to read) — made by code that knows its "closed" scope.
   await ensureSalesRole();
+  // The MT5 Desk (calls new students for their MT5 account, sees nothing else) — locked down like the Sales role.
+  await ensureMt5DeskRole();
   console.log(`[student-tracker] MongoDB connected: ${config.mongoDb}`);
 
   const server = Bun.serve({
@@ -58,6 +61,8 @@ async function main() {
   startUpgradeLmsWorker();
   // A follow-up with a time: its CS reminded 15 minutes before and at it, every minute (also off with FOLLOWUP_REMINDERS=off).
   startTimeReminderWorker();
+  // MT5 calls: the desk person 15 minutes before and at the time (students/mt5Calls.ts).
+  startMt5CallReminderWorker();
   // New students from finance not onboarded 6 hours on: their leaders and the Super Admins told (ONBOARDING_ALERTS=off to keep a server out of it).
   startOnboardingAlertWorker();
   // Program guests (no LMS account): each class's Google Meet link ~30 minutes before, every 5 minutes (PROGRAM_NOTICES=off stops it).
