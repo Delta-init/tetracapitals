@@ -86,6 +86,8 @@ type LmsMeeting = {
   id: string; title: string; category: string; startsAt: string; endsAt: string; durationMins: number; inPerson: boolean; location: string;
   attendees: { name: string; email: string }[]; bookedByEmail: string; mentor: { name: string; email: string };
   status: "upcoming" | "waiting" | "done" | "cancelled"; cancelledAt: string | null; outcome: any;
+  /** Its Google Meet recording, once the LMS found it (2026-12-14) — absent from an LMS before that. */
+  recordingUrl?: string;
 };
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const emailOf = (v: unknown) => String(v ?? "").trim().toLowerCase();
@@ -100,6 +102,8 @@ export interface MeetingRow {
   id: string; meeting_id: string; starts_at: string; ends_at: string; title: string; category: string; status: LmsMeeting["status"];
   /** Length, online or in person and where (2026-11-09 — Meetings done's columns). */
   duration_mins: number; in_person: boolean; location: string;
+  /** The Google Meet recording (2026-12-14), '' until the LMS found one. */
+  recording_url: string;
   /** What the CS said became of it (functions/meetingStatus.ts, 2026-11-09) — null until asked. */
   cs_status: { status: string; reason: string; rescheduled_to: string | null; by: string } | null; cancel_reason: string;
   /** The payment that came from it, and the promised payment date's status (2026-11-09). */
@@ -206,6 +210,7 @@ export async function meetingRows(user: AuthUser, from: string, to: string): Pro
     const base = {
       meeting_id: m.id, starts_at: m.startsAt, ends_at: m.endsAt, title: m.title, category: m.category, status: m.status,
       duration_mins: Number((m as any).durationMins) || 0, in_person: (m as any).inPerson === true, location: String((m as any).location ?? ""),
+      recording_url: /^https:\/\//.test(String(m.recordingUrl ?? "")) ? String(m.recordingUrl) : "",
       cs_status: checks.get(m.id) ?? null, cancel_reason: String((m as any).cancelReason ?? ""),
       mentor: m.mentor, booked_by: m.bookedByEmail, stage: m.outcome?.stage ?? "", summary: m.outcome ? outcomeSummary(m.outcome) : "", outcome: m.outcome,
     };

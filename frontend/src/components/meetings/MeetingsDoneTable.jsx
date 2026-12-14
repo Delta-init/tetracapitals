@@ -60,6 +60,11 @@ export const COLUMNS = [
     show: r => (r.promise ? <span className="whitespace-nowrap">{r.promise.date} <span className={cn('ml-1 rounded-full px-2 py-0.5 text-[11px] font-semibold', PROMISE[r.promise.status][1])}>{PROMISE[r.promise.status][0]}</span></span> : <span className="text-slate-300">—</span>) },
   { key: 'promise_status', label: 'Promise status', get: r => (r.promise ? PROMISE[r.promise.status][0] : ''), filter: 'select' },
   { key: 'mode', label: 'Online / in person', get: r => (r.in_person ? `In person${r.location ? ` — ${r.location}` : ''}` : r.duration_mins ? 'Online' : ''), filter: 'select' },
+  // The Google Meet recording, once the LMS found it (2026-12-14).
+  { key: 'recording', label: 'Recording', on: true, get: r => r.recording_url || '',
+    show: r => (r.recording_url
+      ? <a href={r.recording_url} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()} className="whitespace-nowrap font-medium text-blue-700 hover:underline">Watch ↗</a>
+      : <span className="text-slate-300">—</span>) },
   { key: 'length', label: 'Length', get: r => (r.duration_mins ? `${r.duration_mins} min` : ''), filter: 'select' },
   { key: 'booked_by', label: 'Booked by', get: r => r.booked_by || '', filter: 'select' },
   { key: 'stage', label: 'Stage', on: true, get: r => STAGE_LABEL[r.stage] ?? (r.status === 'waiting' ? 'Waiting for mentor' : r.stage || ''), filter: 'select',
