@@ -20,8 +20,21 @@ export const BUILTIN_MENTOR_ROLES = [
 ] as const;
 
 export const BUILTIN_ROLES = [
-  ...BUILTIN_ADMIN_ROLES, ...BUILTIN_MENTOR_ROLES, "draw_admin",
+  ...BUILTIN_ADMIN_ROLES, ...BUILTIN_MENTOR_ROLES, "draw_admin", "broker_mt5_desk",
 ] as const;
+
+/**
+ * Broker Admin + MT5 Desk (the user, 2026-12-16): one person who is a broker admin and on the MT5 Desk. Stored as
+ * `broker_mt5_desk`; when they sign in they are a broker admin to every check (auth/middleware.ts accessRoleOf), with
+ * `role_key` keeping the stored role — the MT5 Desk side reads that (students/mt5Calls.ts isMt5Desk).
+ */
+export const BROKER_MT5_DESK = "broker_mt5_desk";
+/** Stored roles that are another role to every check: the stored role → the one it acts as. */
+export const ACTS_AS: Record<string, string> = { [BROKER_MT5_DESK]: "broker_admin" };
+/** Stored roles that count as a broker admin — for finding broker admins in the database. */
+export const BROKER_ADMIN_ROLES = ["broker_admin", BROKER_MT5_DESK];
+/** A stored role as the role it acts as. */
+export const accessRoleOf = (role: unknown): string => ACTS_AS[String(role ?? "")] ?? String(role ?? "");
 
 export function isBuiltinRole(role: string): boolean {
   return (BUILTIN_ROLES as readonly string[]).includes(role);

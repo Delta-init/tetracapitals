@@ -157,6 +157,8 @@ export async function releaseResubmit(data: Record<string, any>): Promise<void> 
  * deposit or a withdrawal too.
  */
 export const BONUS_APPROVERS = ["broker_admin", "super_admin"];
+/** Their stored roles, to find them in the database — Broker Admin + MT5 Desk too (lib/roles.ts). */
+export const BONUS_APPROVER_ROLES = [...BONUS_APPROVERS, "broker_mt5_desk"];
 export const BONUS_APPROVERS_MESSAGE = "A bonus is approved or rejected by a broker admin or a Super Admin";
 const FUNDING_APPROVERS_MESSAGE = "A deposit or a withdrawal is approved or rejected by a broker admin or a Super Admin";
 /** The requests only a broker admin or a Super Admin decides. */

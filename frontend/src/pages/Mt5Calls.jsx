@@ -205,7 +205,8 @@ export default function Mt5Calls() {
   const [view, setView] = useState('needs');
   useEffect(() => { base44.auth.me().then(setMe).catch(() => setMe(null)); }, []);
   if (!me) return <div className="p-6"><Skeleton className="h-40 w-full" /></div>;
-  const desk = me.app_role === MT5_DESK_ROLE;
+  // On the desk: the MT5 Desk role, or Broker Admin + MT5 Desk (2026-12-16), who signs in as a broker admin.
+  const desk = me.app_role === MT5_DESK_ROLE || me.role_key === 'broker_mt5_desk';
 
   return (
     <div className="space-y-5 p-4 md:p-6">

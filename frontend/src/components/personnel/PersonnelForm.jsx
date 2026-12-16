@@ -92,7 +92,7 @@ export default function PersonnelForm({ user, onSubmit, onClose, allUsers, limit
     }
     // The location is a broker admin's own; anyone else's is their team's (Teams page) — never sent from here.
     const { team_location, ...others } = formData;
-    const data = formData.app_role === 'broker_admin' ? formData : others;
+    const data = ['broker_admin', 'broker_mt5_desk'].includes(formData.app_role) ? formData : others;
     if (isCreate) {
       if (!formData.password || formData.password.length < 8) {
         alert('Initial password is required and must be at least 8 characters.');
@@ -116,7 +116,7 @@ export default function PersonnelForm({ user, onSubmit, onClose, allUsers, limit
 
   const slugify = (s) => (s || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
   const BUILTIN_ROLES = [
-    ['super_admin', 'Super Admin'], ['admin', 'Admin'], ['broker_admin', 'Broker Admin'],
+    ['super_admin', 'Super Admin'], ['admin', 'Admin'], ['broker_admin', 'Broker Admin'], ['broker_mt5_desk', 'Broker Admin + MT5 Desk'],
     ['academic_head', 'Academic Head'], ['academic_admin', 'Academic Admin'], ['admin_supervisor', 'Admin Supervisor'],
     ['chief_mentor', 'Chief Mentor'], ['senior_mentor', 'Senior Mentor'], ['junior_mentor', 'Junior Mentor'], ['subjunior_mentor', 'Sub Junior Mentor'],
     ['finance_admin', 'Finance Admin'], ['assistance', 'Assistance'], ['draw_admin', 'Draw Admin'],
@@ -304,7 +304,7 @@ export default function PersonnelForm({ user, onSubmit, onClose, allUsers, limit
             <p className="text-xs text-gray-500 mt-1">Applied when this staff submits a transaction — pays each level up the chain per the plan.</p>
           </div>}
 
-          {!limited && formData.app_role === 'broker_admin' && (
+          {!limited && ['broker_admin', 'broker_mt5_desk'].includes(formData.app_role) && (
             <div>
               <Label htmlFor="team_location">Location</Label>
               <Select value={formData.team_location} onValueChange={(v) => setFormData({ ...formData, team_location: v })}>

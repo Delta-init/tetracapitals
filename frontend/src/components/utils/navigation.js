@@ -179,7 +179,7 @@ export const NAV_ITEMS = [
   { name: 'FundingRequests', page: 'FundingRequests', icon: HandCoins, roles: ['super_admin', 'broker_admin', 'academic_head', 'finance_admin', 'cs_manager'] },
   // MT5 bonuses waiting for a broker admin: sales-close bonuses (onboarding verification) and finance-approved bonus
   // requests. Only the people who decide a bonus (backend BONUS_APPROVERS) — `only`, so no role override opens it.
-  { name: 'BonusApprovals', label: 'MT5 Approvals', page: 'BonusApprovals', icon: Gift, roles: ['super_admin', 'broker_admin'], only: ['super_admin', 'broker_admin'] },
+  { name: 'BonusApprovals', label: 'MT5 Approvals', page: 'BonusApprovals', icon: Gift, roles: ['super_admin', 'broker_admin', 'broker_mt5_desk'], only: ['super_admin', 'broker_admin', 'broker_mt5_desk'] },
   // A bonus still not in the student's MT5 (2026-10-13): raised by a CS, CS Manager or Super Admin, answered by the broker
   // admins (backend functions/creditRequests.ts). Layout lets CS and CS Managers past their role's page list.
   // Its own page is gone (the user, 2026-10-13): the "Not credited" tab of MT5 Approvals and of Funding Activities.
@@ -250,16 +250,18 @@ export const ROLE_ONLY_PAGES = {
   mt5_desk: ['Mt5Calls'],
   broker_admin: ['BonusApprovals', 'Tickets', 'DepositReport', 'WithdrawalReport', 'FundingRequestReport', 'BonusReport', 'Reports', 'CommissionReports', 'StudentDetail', 'ReportTransactionDetails', 'Reminders', 'MyWallet'],
 };
+// Broker Admin + MT5 Desk (2026-12-16): a broker admin's pages and the MT5 Desk's.
+ROLE_ONLY_PAGES.broker_mt5_desk = [...ROLE_ONLY_PAGES.broker_admin, ...ROLE_ONLY_PAGES.mt5_desk];
 /**
  * DGO Points (2026-11-21): staff rewards live in HRMS, so the sidebar links out to it in a new tab (HRMS asks for its
  * own sign-in if needed). Not a page of this app, so not in NAV_ITEMS — Role Management lists those. Everyone on the
  * staff side sees it; a broker's admin, who isn't Delta staff, doesn't.
  */
 export const HRMS_DGO_POINTS_URL = `${(import.meta.env.VITE_HRMS_URL || 'https://hrms.deltainstitutions.com').replace(/\/+$/, '')}/dgo-points`;
-export const showsDgoPointsLink = (role) => !!role && role !== 'broker_admin';
+export const showsDgoPointsLink = (role) => !!role && role !== 'broker_admin' && role !== 'broker_mt5_desk';
 
 /** Where such a role starts instead of the Dashboard. */
-export const ROLE_HOME = { broker_admin: 'BonusApprovals', mt5_desk: 'Mt5Calls' };
+export const ROLE_HOME = { broker_admin: 'BonusApprovals', broker_mt5_desk: 'BonusApprovals', mt5_desk: 'Mt5Calls' };
 const roleOnlyBlocks = (role, name) => {
   const only = ROLE_ONLY_PAGES[role];
   if (!only || !name) return false;

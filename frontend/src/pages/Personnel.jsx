@@ -251,6 +251,7 @@ export default function Personnel() {
       super_admin: 'bg-purple-100 text-purple-800',
       admin: 'bg-red-100 text-red-800',
       broker_admin: 'bg-orange-100 text-orange-800',
+      broker_mt5_desk: 'bg-orange-100 text-orange-800',
       academic_head: 'bg-blue-100 text-blue-800',
       academic_admin: 'bg-cyan-100 text-cyan-800',
       senior_mentor: 'bg-green-100 text-green-800',
@@ -345,6 +346,7 @@ export default function Personnel() {
                 <SelectItem value="super_admin">Super Admin</SelectItem>
                 <SelectItem value="admin">Admin</SelectItem>
                 <SelectItem value="broker_admin">Broker Admin</SelectItem>
+                <SelectItem value="broker_mt5_desk">Broker Admin + MT5 Desk</SelectItem>
                 <SelectItem value="academic_head">Academic Head</SelectItem>
                 <SelectItem value="academic_admin">Academic Admin</SelectItem>
                 <SelectItem value="chief_mentor">Chief Mentor</SelectItem>

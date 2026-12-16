@@ -3,7 +3,7 @@ import { col } from "../db";
 import { json, error, forbidden, notFound } from "../lib/response";
 import type { AuthUser } from "../auth/middleware";
 import {
-  BONUS_APPROVERS, FinancePermanentError, awaitingBroker, financeFundingConfigured, recheckAtFinance, recheckUpdate, usdPerInrOf, withFinance,
+  BONUS_APPROVERS, BONUS_APPROVER_ROLES, FinancePermanentError, awaitingBroker, financeFundingConfigured, recheckAtFinance, recheckUpdate, usdPerInrOf, withFinance,
   type RecheckAsk,
 } from "../finance/funding";
 import { canWorkOn } from "../students/followups";
@@ -329,7 +329,7 @@ export async function correctFundingRequest(req: Request, user: AuthUser): Promi
   const { bonusDeciderIds, bonusLocationOf } = await import("../finance/bonusLocation");
   const approvers = tx.type === "BONUS"
     ? await bonusDeciderIds(await bonusLocationOf(tx))
-    : ((await col("users").find({ app_role: { $in: BONUS_APPROVERS }, status: { $ne: "inactive" } }, { projection: { _id: 1 } }).toArray()) as any[]).map((u) => String(u._id));
+    : ((await col("users").find({ app_role: { $in: BONUS_APPROVER_ROLES }, status: { $ne: "inactive" } }, { projection: { _id: 1 } }).toArray()) as any[]).map((u) => String(u._id));
   await notify([...new Set([String(tx.returned.by_id ?? ""), ...approvers].filter(Boolean))], {
     type: "funding_corrected",
     title: `Corrected: ${String(student?.full_name ?? tx.student_name ?? "").trim() || "a student"}'s ${String(tx.type ?? "").toLowerCase()} request`,

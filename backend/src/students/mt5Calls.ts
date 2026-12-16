@@ -24,7 +24,11 @@ import { keepMt5, mt5LoginOf, MT5_LOGIN } from "./mt5";
 ──────────────────────────────────────────────────────────────────────────── */
 
 export const MT5_DESK_ROLE = "mt5_desk";
-export const isMt5Desk = (u: { app_role?: unknown } | null | undefined) => u?.app_role === MT5_DESK_ROLE;
+/** On the MT5 Desk: the MT5 Desk role, or Broker Admin + MT5 Desk (2026-12-16) — who signs in as a broker admin and
+ *  keeps the stored role on `role_key` (auth/middleware.ts). */
+export const DESK_ROLES = [MT5_DESK_ROLE, "broker_mt5_desk"];
+export const isMt5Desk = (u: { app_role?: unknown; role_key?: unknown } | null | undefined) =>
+  u?.app_role === MT5_DESK_ROLE || u?.role_key === "broker_mt5_desk";
 
 const CALLS = "mt5_calls";
 const MINUTE = 60_000;
@@ -75,7 +79,7 @@ const studentName = (s: any) => String(s?.full_name ?? "").trim() || s?.student_
 
 /** The people on the MT5 Desk, to book. */
 export async function deskPeople(): Promise<{ id: string; name: string }[]> {
-  const rows = (await col("users").find({ app_role: MT5_DESK_ROLE, status: { $ne: "inactive" } }, { projection: { full_name: 1, email: 1 } }).toArray()) as any[];
+  const rows = (await col("users").find({ app_role: { $in: DESK_ROLES }, status: { $ne: "inactive" } }, { projection: { full_name: 1, email: 1 } }).toArray()) as any[];
   return rows.map((u) => ({ id: String(u._id), name: nameOf(u) })).sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -146,7 +150,7 @@ export async function bookMt5Call(user: AuthUser, b: { studentId: string; at: st
   if (at < Date.now() - PAST_GRACE_MS) throw new Mt5CallError("That time has passed — pick a time from now");
   if (at > Date.now() + 90 * 86_400_000) throw new Mt5CallError("Pick a time within the next 90 days");
   const deskOid = toObjectId(b.deskId);
-  const desk: any = deskOid ? await col("users").findOne({ _id: deskOid, app_role: MT5_DESK_ROLE, status: { $ne: "inactive" } }, { projection: { full_name: 1, email: 1 } }) : null;
+  const desk: any = deskOid ? await col("users").findOne({ _id: deskOid, app_role: { $in: DESK_ROLES }, status: { $ne: "inactive" } }, { projection: { full_name: 1, email: 1 } }) : null;
   if (!desk) throw new Mt5CallError("Pick someone on the MT5 Desk");
   const csUser: any = csId ? await col("users").findOne({ _id: toObjectId(csId) as any }, { projection: { full_name: 1, email: 1 } }) : null;
 

@@ -6,7 +6,7 @@ import type { AuthUser } from "../auth/middleware";
 import { canWorkOn } from "../students/followups";
 import { recordHistory } from "../students/history";
 import { MT5_LOGIN, mt5LoginOf, mt5Of, mt5Owner, keepMt5 } from "../students/mt5";
-import { BONUS_APPROVERS, withFinance } from "../finance/funding";
+import { BONUS_APPROVERS, BONUS_APPROVER_ROLES, withFinance } from "../finance/funding";
 import { creditCommissionFor } from "./creditCommission";
 import { notify } from "../lib/notify";
 import { csManagerReach, fundingOfIds, studentsOfIds } from "../lib/userLocation";
@@ -120,7 +120,7 @@ export async function raiseCreditRequest(req: Request, user: AuthUser): Promise<
   await keepMt5(student, login, { email: user.email, name: who(user) }, "credit request");
   await recordHistory([{ student_id: String(oid), at: now, type: "credit_request", by_id: user.id, by_name: who(user),
     text: `Bonus not credited — ${moneyText(amount, currency)} in MT5 ${login} sent to the broker admins${tx ? " (for a bonus request already raised)" : ""}: ${note}`.slice(0, 400) } as any]);
-  const approvers = ((await col("users").find({ app_role: { $in: BONUS_APPROVERS }, status: { $ne: "inactive" } }, { projection: { _id: 1 } }).toArray()) as any[]).map((u) => String(u._id));
+  const approvers = ((await col("users").find({ app_role: { $in: BONUS_APPROVER_ROLES }, status: { $ne: "inactive" } }, { projection: { _id: 1 } }).toArray()) as any[]).map((u) => String(u._id));
   await notify(approvers, {
     type: "credit_request", title: `Bonus not credited: ${doc.student_name || "a student"}`,
     body: `${who(user)}: ${moneyText(amount, currency)} in MT5 ${login} — ${note}`.slice(0, 300), link: "/BonusApprovals?tab=not_credited",

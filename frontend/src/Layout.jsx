@@ -14,7 +14,7 @@ import { locationByUser, isAllTeamsCsManager } from './components/utils/teams';
 import { filterTicketsByRole } from './components/utils/TicketAccessControl';
 import { EASE } from '@/components/motion';
 import { NAV_ITEMS, NAV_GROUPS, NESTED_GROUPS, GROUP_OF, ROLE_HOME, ROLE_ONLY_PAGES, humanize, pageBlockedFor, HRMS_DGO_POINTS_URL, showsDgoPointsLink } from '@/components/utils/navigation';
-import { readsClosedOnly } from '@/components/utils/roles';
+import { readsClosedOnly, pageRoleOf, BUILTIN_ROLE_NAMES } from '@/components/utils/roles';
 import { CallFlowProvider } from '@/components/followups/CallFlow';
 import MeetingOutcomeGate from '@/components/meetings/MeetingOutcomeGate';
 import MeetingStatusGate from '@/components/meetings/MeetingStatusGate';
@@ -110,9 +110,9 @@ export default function Layout({ children, currentPageName }) {
   // The Sales role's home is the students they closed, not the Dashboard (nothing there is theirs).
   const navigate = useNavigate();
   useEffect(() => {
-    if (readsClosedOnly(currentUser) && !ROLE_HOME[currentUser?.app_role] && currentPageName === 'Dashboard') navigate(createPageUrl('Students'), { replace: true });
+    if (readsClosedOnly(currentUser) && !ROLE_HOME[pageRoleOf(currentUser)] && currentPageName === 'Dashboard') navigate(createPageUrl('Students'), { replace: true });
     // A role with a home of its own (a broker admin: MT5 Approvals) starts there.
-    const home = ROLE_HOME[currentUser?.app_role];
+    const home = ROLE_HOME[pageRoleOf(currentUser)];
     if (home && currentPageName === 'Dashboard') navigate(createPageUrl(home), { replace: true });
   }, [currentUser, currentPageName]);
 
@@ -211,9 +211,9 @@ export default function Layout({ children, currentPageName }) {
   const filteredNavigation = navigation.filter(item => {
     // A hidden page can still be a menu item for some roles (`showFor`: the Mentor Leaderboard for mentors, 2026-11-07).
     if (item.hidden && !item.showFor?.includes(currentUser?.app_role)) return false;
-    if (pageBlockedFor(currentUser?.app_role, item.name)) return false;
+    if (pageBlockedFor(pageRoleOf(currentUser), item.name)) return false;
     // A role that sees only certain pages sees exactly those, whatever its page list says (navigation.js ROLE_ONLY_PAGES).
-    if (ROLE_ONLY_PAGES[currentUser?.app_role]) return ROLE_ONLY_PAGES[currentUser.app_role].includes(item.name);
+    if (ROLE_ONLY_PAGES[pageRoleOf(currentUser)]) return ROLE_ONLY_PAGES[pageRoleOf(currentUser)].includes(item.name);
     // Not the Sales role's, whatever pages its role has (the server refuses them too).
     if (item.notForSales && readsClosedOnly(currentUser)) return false;
     if (item.everyone) return true;
@@ -347,7 +347,7 @@ export default function Layout({ children, currentPageName }) {
   const pageTitle = activeItem ? (activeItem.label || humanize(activeItem.name)) : humanize(currentPageName);
   const pageGroup = activeItem ? (GROUP_OF[activeItem.name] || 'More') : null;
   // A page this role never gets (navigation.js `notFor`) says so instead of opening.
-  const pageBlocked = pageBlockedFor(currentUser?.app_role, currentPageName);
+  const pageBlocked = pageBlockedFor(pageRoleOf(currentUser), currentPageName);
 
   if (!currentUser) {
     return (
@@ -371,7 +371,7 @@ export default function Layout({ children, currentPageName }) {
     );
   }
 
-  const roleLabel = currentUser.app_role?.replace(/_/g, ' ');
+  const roleLabel = currentUser.role_key ? (BUILTIN_ROLE_NAMES[currentUser.role_key] || currentUser.role_key) : currentUser.app_role?.replace(/_/g, ' ');
 
   const renderItem = (item, compact, layoutKey, nested = false) => {
     const isActive = isActiveItem(item);
@@ -461,7 +461,7 @@ export default function Layout({ children, currentPageName }) {
           )}
         </div>
       ))}
-      {showsDgoPointsLink(currentUser?.app_role) && (
+      {showsDgoPointsLink(pageRoleOf(currentUser)) && (
         <div className="space-y-0.5">
           {compact && <div className="mx-auto mb-2 h-px w-6 bg-white/10" />}
           {/* Out to HRMS in a new tab: never the active item here. */}

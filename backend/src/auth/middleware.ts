@@ -4,6 +4,14 @@ import { serialize } from "../lib/id";
 import { toObjectId } from "../lib/id";
 import { getDownlineIds } from "../lib/scope";
 import { csManagerReach } from "../lib/userLocation";
+import { ACTS_AS } from "../lib/roles";
+
+/** A user as every check sees them: a stored role that acts as another (Broker Admin + MT5 Desk → broker admin) takes
+ *  that role, and keeps its own on `role_key`. */
+function withAccessRole(user: AuthUser): AuthUser {
+  const as = ACTS_AS[user.app_role];
+  return as ? { ...user, app_role: as, role_key: user.app_role } : user;
+}
 
 export interface AuthUser {
   id: string;
@@ -67,12 +75,12 @@ export async function getAuthUser(req: Request): Promise<AuthUser | null> {
         const target = serialize(targetSafe) as AuthUser;
         // Stamp the real admin so audit logs and request-scoped logic can read it.
         (target as any)._impersonatedBy = { id: realUser.id, email: realUser.email, full_name: realUser.full_name };
-        return target;
+        return withAccessRole(target);
       }
     }
   }
 
-  return realUser;
+  return withAccessRole(realUser);
 }
 
 export async function requireAuth(req: Request): Promise<AuthUser | Response> {

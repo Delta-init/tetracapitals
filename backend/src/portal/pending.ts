@@ -4,7 +4,7 @@ import { businessToday, commonIds } from "../students/followups";
 import { notOnboardedFilter, newFromFinanceFilter } from "../students/onboardingAlerts";
 import { callNeeded } from "../students/classCompletions";
 import { decidableBonusFilter } from "../functions/bonusApprovals";
-import { BONUS_APPROVERS } from "../finance/funding";
+import { BONUS_APPROVER_ROLES } from "../finance/funding";
 import {
   newStudentsFilter, openFollowupsFilter, followupsDueTodayFilter, followupsOverdueFilter,
   paymentLinksPendingFilter, paymentLinksUnseenFilter,
@@ -103,7 +103,7 @@ export async function pendingOverview(now = Date.now()): Promise<{ kinds: Pendin
   const bonusWhere = await studentLocations(bonuses.map((b: any) => b.student_id));
   const uncovered = await uncoveredLocations();
   const bonusesIn = (locs: string[]) => bonuses.filter((b: any) => locs.includes(bonusWhere.get(String(b.student_id ?? "")) ?? "dubai")).length;
-  for (const id of holders(BONUS_APPROVERS)) {
+  for (const id of holders(BONUS_APPROVER_ROLES)) {
     const where = await brokerLocationsOf(userById.get(id), uncovered);
     add(tally, id, "bonus_approvals_pending", where ? bonusesIn(where) : bonuses.length);
   }

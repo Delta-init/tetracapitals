@@ -22,7 +22,13 @@ export const BUILTIN_MENTOR_ROLES = [
 ];
 
 // Every role name the codebase historically knew about.
-export const BUILTIN_ROLES = [...BUILTIN_ADMIN_ROLES, ...BUILTIN_MENTOR_ROLES, 'draw_admin'];
+export const BUILTIN_ROLES = [...BUILTIN_ADMIN_ROLES, ...BUILTIN_MENTOR_ROLES, 'draw_admin', 'broker_mt5_desk'];
+
+// Broker Admin + MT5 Desk (2026-12-16): signs in as a broker admin (the API sends app_role 'broker_admin') and keeps
+// the stored role on `role_key` — the pages it sees and the MT5 Desk side go by that (backend lib/roles.ts).
+export const BROKER_MT5_DESK = 'broker_mt5_desk';
+/** The role whose pages a person sees: the stored one when it acts as another. */
+export const pageRoleOf = (user) => user?.role_key || user?.app_role;
 
 // Display names for the built-in roles, in the order Role Management lists them.
 export const BUILTIN_ROLE_NAMES = {
@@ -39,6 +45,7 @@ export const BUILTIN_ROLE_NAMES = {
   subjunior_mentor: 'Sub Junior Mentor',
   assistance: 'Assistance',
   draw_admin: 'Draw Admin',
+  broker_mt5_desk: 'Broker Admin + MT5 Desk',
 };
 
 export const isBuiltinRole = (role) => BUILTIN_ROLES.includes(role);

@@ -82,7 +82,7 @@ export async function getNavCounts(_req: Request, user: AuthUser): Promise<Respo
     countCallNeeded(ids),
     // A broker admin: their location's bonuses, and every deposit and withdrawal (finance/bonusLocation.ts).
     BONUS_APPROVERS.includes(user.app_role)
-      ? user.app_role === "broker_admin"
+      ? user.app_role === "broker_admin" // Broker Admin + MT5 Desk too: it signs in as one (auth/middleware.ts)
         ? col("funding_transactions").find(decidableMt5Filter(), { projection: { type: 1, student_id: 1 } }).limit(5000).toArray()
             .then(async (rows) => (await (await import("../finance/bonusLocation")).forBrokerLocation(rows as any[], user)).length)
         : col("funding_transactions").countDocuments(decidableMt5Filter())
