@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { CalendarCheck, Download, Loader2, Search } from 'lucide-react';
+import { CalendarCheck, Download, Loader2, Search, UserRound } from 'lucide-react';
 import { PageTitle } from '@/components/common/PageHeader';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -12,6 +12,7 @@ import MeetingCommissionTab, { seesMeetingCommission } from '@/components/meetin
 import { base44 } from '@/api/base44Client';
 import { getEffectiveUser } from '@/components/utils/ImpersonationContext';
 import { useUrlState } from '@/components/utils/urlState';
+import { MEETING_CATEGORIES } from '@/components/meetings/meetingRequests';
 import { cn } from '@/lib/utils';
 import { ColumnPicker, FilterPanel, MeetingsDoneTable, applyFilters, exportMeetings, useColumns } from '@/components/meetings/MeetingsDoneTable';
 
@@ -41,6 +42,10 @@ export default function MeetingsDone() {
   const [cs, setCs] = useState('all');
   const [team, setTeam] = useState('all');
   const [search, setSearch] = useState('');
+  // Booked by me and Category (the user, 2026-12-16): on the meetings already loaded — 'none' is no category.
+  const [bookedMine, setBookedMine] = useState(false);
+  const [category, setCategory] = useState('all');
+  const myEmail = String(me?.email || '').trim().toLowerCase();
   const filters = { ...days, status, stage, mentor, cs, team };
   const { data, isLoading, isFetching, error } = useQuery({
     queryKey: ['meetings-done', filters],
@@ -53,8 +58,10 @@ export default function MeetingsDone() {
   // Columns chosen and ordered, and a filter for every field (2026-11-09) — components/meetings/MeetingsDoneTable.jsx.
   const cols = useColumns();
   const [more, setMore] = useState({});
-  const searched = useMemo(() => (data?.rows ?? []).filter(r => !needle
-    || [r.student?.name, r.student?.code, r.attendee, r.mentor?.name, r.student?.cs].some(v => String(v ?? '').toLowerCase().includes(needle))), [data, needle]);
+  const searched = useMemo(() => (data?.rows ?? []).filter(r => (!needle
+    || [r.student?.name, r.student?.code, r.attendee, r.mentor?.name, r.student?.cs].some(v => String(v ?? '').toLowerCase().includes(needle)))
+    && (!bookedMine || String(r.booked_by || '').trim().toLowerCase() === myEmail)
+    && (category === 'all' || (category === 'none' ? !r.category : r.category === category))), [data, needle, bookedMine, myEmail, category]);
   const rows = useMemo(() => applyFilters(searched, more), [searched, more]);
 
   return (
@@ -113,6 +120,14 @@ export default function MeetingsDone() {
                 <option value="all">Any team</option>
                 {(data?.teams ?? []).map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
               </select>
+              <select className={selectCls} value={category} onChange={e => setCategory(e.target.value)} aria-label="Category">
+                <option value="all">Any category</option>
+                {MEETING_CATEGORIES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+                <option value="none">No category</option>
+              </select>
+              <Button type="button" variant={bookedMine ? 'default' : 'outline'} size="sm" className="h-9" aria-pressed={bookedMine} onClick={() => setBookedMine(v => !v)}>
+                <UserRound className="mr-1 h-4 w-4" /> Booked by me
+              </Button>
               <div className="relative">
                 <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
                 <Input className="h-9 w-56 pl-8" placeholder="Student, code, mentor, CS" value={search} onChange={e => setSearch(e.target.value)} />
@@ -132,7 +147,7 @@ export default function MeetingsDone() {
             {isLoading ? <div className="flex justify-center py-12"><Loader2 className="h-5 w-5 animate-spin text-slate-400" /></div>
               : error ? <p className="py-12 text-center text-sm text-rose-600">{error.message || 'Could not load the meetings'}</p>
               : !rows.length ? <p className="py-12 text-center text-sm text-slate-400">No meetings for these days and filters.</p>
-              : <MeetingsDoneTable rows={rows} columns={cols.shown} resetKey={JSON.stringify(filters) + needle + JSON.stringify(more)} />}
+              : <MeetingsDoneTable rows={rows} columns={cols.shown} resetKey={JSON.stringify(filters) + needle + bookedMine + category + JSON.stringify(more)} />}
           </CardContent>
         </Card>
         )}

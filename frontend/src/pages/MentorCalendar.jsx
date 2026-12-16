@@ -230,6 +230,8 @@ export default function MentorCalendar() {
   const [mod, setMod] = useState('');
   // Meetings of one category ('none': without one) — classes are left out while it's set (2026-10-25).
   const [meetCat, setMeetCat] = useState('');
+  // Booked by me (the user, 2026-12-16): only the meetings the signed-in person booked — classes left out while it's on.
+  const [bookedMine, setBookedMine] = useState(false);
   /* Live now (the user, 2026-10-29): only the classes running this minute — started, not past their end, not cancelled
      or ended — and the mentors teaching them; meetings left out. Checked again every minute. */
   const [liveOnly, setLiveOnly] = useState(false);
@@ -247,10 +249,10 @@ export default function MentorCalendar() {
     return { courses: sorted(cs), modules: sorted(ms) };
   }, [schedule.data, course]);
   const needle = find.trim().toLowerCase();
-  const filtering = !!(needle || course || meetCat || liveOnly);
+  const filtering = !!(needle || course || meetCat || liveOnly || bookedMine);
   const has = (...vs) => vs.some(v => String(v ?? '').toLowerCase().includes(needle));
-  const classShown = (c) => !meetCat && (!liveOnly || isLive(c)) && (!course || c.courseId === course) && (!mod || c.moduleId === mod) && (!needle || (c.mine && has(c.title, c.course, c.module)));
-  const meetingShown = (v) => !liveOnly && (!meetCat || (meetCat === 'none' ? !v.category : v.category === meetCat)) && (!needle || has(v.title, ...(v.attendeeNames ?? [])));
+  const classShown = (c) => !meetCat && !bookedMine && (!liveOnly || isLive(c)) && (!course || c.courseId === course) && (!mod || c.moduleId === mod) && (!needle || (c.mine && has(c.title, c.course, c.module)));
+  const meetingShown = (v) => !liveOnly && (!bookedMine || String(v.bookedByEmail || '').trim().toLowerCase() === myEmail) && (!meetCat || (meetCat === 'none' ? !v.category : v.category === meetCat)) && (!needle || has(v.title, ...(v.attendeeNames ?? [])));
 
   const myItems = useMemo(() => {
     if (!myMentor) return [];
@@ -260,7 +262,7 @@ export default function MentorCalendar() {
       ...myMentor.meetings.filter(meetingShown).map(v => ({ id: `m${v.id}`, startsAt: v.startsAt, mins: v.durationMins, what: v.title, sub: `${kindAndCategory(v)}${v.attendeeNames?.length ? ` · with ${v.attendeeNames.join(', ')}` : ''}${v.inPerson ? ` · in person, ${v.location}` : ''}`, kind: 'meeting' })),
       ...(myMentor.timeOff ?? []).map(t => ({ id: `o${t.id}`, startsAt: t.startsAt, mins: Math.round((new Date(t.endsAt) - new Date(t.startsAt)) / 60_000), what: 'Not available', sub: `${timeOffLabel(t, tz)}${t.reason ? ` · ${t.reason}` : ''}`, kind: 'off' })),
     ].filter(i => new Date(i.startsAt).getTime() + (i.mins || 0) * 60_000 > now).sort((a, b) => a.startsAt.localeCompare(b.startsAt));
-  }, [myMentor, needle, course, mod, liveOnly, tick]);
+  }, [myMentor, needle, course, mod, meetCat, bookedMine, myEmail, liveOnly, tick]);
 
   const [query, setQuery] = useState('');
   /* Both academies' mentors (the user, 2026-10-15): Dubai's and Bangalore's, each with a badge; this filter starts on
@@ -278,9 +280,9 @@ export default function MentorCalendar() {
     return filtering
       ? people.filter(m => (m.classes ?? []).some(c => c.status !== 'cancelled' && classShown(c)) || (m.meetings ?? []).some(meetingShown))
       : people;
-  }, [schedule.data, query, onlyMe, myMentor, needle, course, mod, academy, bothAcademies, liveOnly, tick]);
+  }, [schedule.data, query, onlyMe, myMentor, needle, course, mod, meetCat, bookedMine, myEmail, academy, bothAcademies, liveOnly, tick]);
   // One page for both layouts. Stepping the week keeps the page: the mentors are the same.
-  const { pageItems: pageShown, bar } = usePagination(shown, { resetKey: `${query}|${onlyMe}|${needle}|${course}|${mod}|${academy}|${liveOnly}` });
+  const { pageItems: pageShown, bar } = usePagination(shown, { resetKey: `${query}|${onlyMe}|${needle}|${course}|${mod}|${meetCat}|${bookedMine}|${academy}|${liveOnly}` });
 
   /* ── booking: opened from the day it is for, with that mentor already chosen ── */
   const [booking, setBooking] = useState(null); // { mentor, day }
@@ -737,12 +739,16 @@ export default function MentorCalendar() {
             {MEETING_CATEGORIES.map(([k, l]) => <option key={k} value={k}>{l} meetings</option>)}
             <option value="none">Meetings with no category</option>
           </select>
+          <Button type="button" size="sm" variant={bookedMine ? 'default' : 'outline'} aria-pressed={bookedMine} className="h-9"
+            onClick={() => setBookedMine(v => !v)}>
+            <UserRound className="mr-1.5 h-4 w-4" />Booked by me
+          </Button>
           <Button type="button" size="sm" variant={liveOnly ? 'default' : 'outline'} aria-pressed={liveOnly}
             className={cn('h-9', liveOnly && 'bg-rose-600 text-white hover:bg-rose-700')}
             onClick={() => { const on = !liveOnly; setLiveOnly(on); if (on) { setOffset(0); setDayIndex(0); setTick(Date.now()); } }}>
             <Radio className="mr-1.5 h-4 w-4" />Live now
           </Button>
-          {filtering && <Button variant="ghost" size="sm" className="h-9" onClick={() => { setFind(''); setCourse(''); setMod(''); setMeetCat(''); setLiveOnly(false); }}>Clear</Button>}
+          {filtering && <Button variant="ghost" size="sm" className="h-9" onClick={() => { setFind(''); setCourse(''); setMod(''); setMeetCat(''); setBookedMine(false); setLiveOnly(false); }}>Clear</Button>}
         </div>
 
         {schedule.isPending && (
