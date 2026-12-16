@@ -7,6 +7,7 @@
  *   Case 2  reviews      one mentor's reviews, the dates and page handed to the LMS
  *   Case 3  errors       bad dates, no instructor, the LMS down (commission still shows), the LMS refusing reviews
  *   Case 4  permission   no secret, a wrong one
+ *   Case 5  one office   ?location=: that location's mentors only — report, details and reviews — and said back
  *
  * Run through ./test-mentor-report-service.sh (throwaway mongod, the API, a fake LMS — no .env). Scratch database only.
  */
@@ -41,6 +42,9 @@ const chief = person("Chief Ann", "ann@e2e.test", "chief_mentor");
 const junior = person("Junior Ben", "Ben@E2E.test", "junior_mentor");
 const gone = person("Gone Gil", "gil@e2e.test", "senior_mentor", { status: "inactive" });
 const cs = person("Cee Cs", "cee@e2e.test", "cs");
+// A Bangalore team (2026-12-16): its chief's team_location, and a junior under her. Ann's team has none set: Dubai.
+const bea = person("Chief Bea", "bea@e2e.test", "chief_mentor", { team_location: "bangalore", team_name: "Bangalore Team" });
+const bo = person("Junior Bo", "bo@e2e.test", "junior_mentor", { up_head_id: String(bea._id) });
 await db.collection("users").insertMany([chief, junior, gone, cs] as any[]);
 const id = (u: any) => String(u._id);
 await db.collection("commission_credits").insertMany([
@@ -69,8 +73,8 @@ const meeting = (id: string, day: string, who: any, status: string) => ({
 });
 
 /* The LMS: the mentors' report (Ann on two days, an instructor who isn't in the portal) and Ann's reviews. */
-const ANN_LMS = "a".repeat(24);
-let lmsDown = false;
+const ANN_LMS = "a".repeat(24), BEA_LMS = "e".repeat(24);
+let lmsDown = false, withBea = false, leaky = false;
 const asked: string[] = [];
 const lms = Bun.serve({
   port: Number(process.env.E2E_FAKE_LMS_PORT),
@@ -80,12 +84,17 @@ const lms = Bun.serve({
     if (req.headers.get("x-portal-secret") !== LMS_SECRET) return Response.json({ success: false, message: "Bad secret" }, { status: 401 });
     if (lmsDown) return Response.json({ success: false, message: "The LMS is having a moment" }, { status: 503 });
     if (url.pathname === "/api/v1/service/mentor-report") {
-      return Response.json({ success: true, data: { mentors: [
+      const only = url.searchParams.get("emails")?.split(",") ?? null;
+      const cut = (list: any[]) => (only ? list.filter((m) => only.includes(String(m.email).toLowerCase())) : list);
+      return Response.json({ success: true, data: { mentors: cut([
         { instructorId: ANN_LMS, email: "ANN@e2e.test", name: "Ann (LMS)",
           total: { classes: 3, held: 2, classesCancelled: 1, bookings: 9, bookingsCancelled: 1, attended: 7, missed: 1, meetings: 2, meetingsCancelled: 1, reviews: 2, lowRatings: 1, avgRating: 3.5, ratingCounts: { 5: 1, 2: 1 } },
           days: [{ day: "2026-10-22", classes: 1, held: 1, bookings: 4 }, { day: "2026-10-20", classes: 2, held: 1, classesCancelled: 1, bookings: 5 }] },
         { instructorId: "b".repeat(24), email: "lms-only@e2e.test", name: "Only LMS", total: { classes: 1, held: 1, bookings: 2 }, days: [{ day: "2026-10-21", classes: 1, held: 1, bookings: 2 }] },
-      ], students: { booked: 5, attended: 4 } } });
+        ...(withBea ? [{ instructorId: BEA_LMS, email: "bea@e2e.test", name: "Bea (LMS)", total: { classes: 4, held: 4, bookings: 6 }, days: [{ day: "2026-10-21", classes: 4, held: 4, bookings: 6 }] }] : []),
+        // An LMS that does not cut by address would send this one whatever was asked.
+        ...(leaky ? [{ instructorId: "f".repeat(24), email: "leak@e2e.test", name: "Leaked", total: { classes: 9, held: 9 }, days: [] }] : []),
+      ]).concat(leaky && only ? [{ instructorId: ANN_LMS, email: "ann@e2e.test", name: "Ann (LMS)", total: { classes: 3, held: 2 }, days: [] }] : []), students: { booked: 5, attended: 4 } } });
     }
     if (url.pathname === "/api/v1/service/meeting-outcomes/meetings") {
       return Response.json({ success: true, data: { meetings: [meeting("m1", "2026-10-21", sara, "done"), meeting("m2", "2026-10-21", omar, "waiting"), meeting("m3", "2026-10-22", lina, "cancelled")] } });
@@ -93,7 +102,7 @@ const lms = Bun.serve({
     if (url.pathname === "/api/v1/service/mentor-report/details") {
       return Response.json({ success: true, data: { kind: url.searchParams.get("kind"), total: 1, rows: [{ id: "c1", title: "Gold", mentor: "Ann (LMS)", booked: 3 }] } });
     }
-    if (url.pathname === `/api/v1/service/instructor-reviews/${ANN_LMS}`) {
+    if (url.pathname === `/api/v1/service/instructor-reviews/${ANN_LMS}` || url.pathname === `/api/v1/service/instructor-reviews/${BEA_LMS}`) {
       return Response.json({ success: true, data: { reviews: [{ _id: "r1", rating: 5, comment: "Great", studentId: { name: "Sara" }, liveClassId: { title: "Gold" }, createdAt: at("2026-10-21") }],
         total: 1, page: Number(url.searchParams.get("page")), perPage: 50 } });
     }
@@ -156,7 +165,49 @@ same("details: a bad mentor id: 400", (await get(`/mentor-report/details?kind=cl
 same("details: no dates: 400", (await get(`/mentor-report/details?kind=classes`)).status, 400);
 same("details: no secret: 401", (await get(`/mentor-report/details?kind=classes&from=${FROM}&to=${TO}`, null)).status, 401);
 same("reviews without an instructor: 400", (await get(`/mentor-reviews`)).status, 400);
+step("Case 5 — one office's mentors (?location)");
+check("nobody asked for: the answer names no location", d.location === null);
+await db.collection("users").insertMany([bea, bo] as any[]);
+await db.collection("commission_credits").insertOne({ recipient_id: id(bo), commission_usd: 9, requested_at: at("2026-10-21") } as any);
+withBea = true;
+await new Promise((ok) => setTimeout(ok, 16_000)); // the teams are kept for 15 seconds
+r = await get(`/mentor-report${P}&location=bangalore`);
+const bl = r.body?.data ?? {};
+check("Bangalore: said back, and not everyone", r.status === 200 && bl.location === "bangalore" && bl.everyone === false, JSON.stringify(r.body).slice(0, 300));
+same("…its mentors only: Bea and Bo — not Ann, Ben or the LMS-only instructor", (bl.mentors ?? []).map((m: any) => m.name).sort(), ["Chief Bea", "Junior Bo"]);
+check("…Bea's LMS figures, Bo's commission", (bl.mentors ?? []).find((m: any) => m.name === "Chief Bea")?.total?.held === 4 && (bl.mentors ?? []).find((m: any) => m.name === "Junior Bo")?.total?.commission_usd === 9);
+check("…the LMS asked by their addresses", asked.some((a) => a.startsWith("/api/v1/service/mentor-report?") && a.includes("emails=") && a.includes("bea%40e2e.test") && a.includes("bo%40e2e.test") && !a.includes("ann%40")), asked.slice(-2).join(" | "));
+r = await get(`/mentor-report${P}&location=dubai`);
+same("Dubai: Ann and Ben (no location set is Dubai), not Bea or Bo", (r.body?.data?.mentors ?? []).map((m: any) => m.name).sort(), ["Chief Ann", "Junior Ben"]);
+leaky = true;
+r = await get(`/mentor-report${P}&location=bangalore`);
+same("an LMS that sends others anyway: they are left out", (r.body?.data?.mentors ?? []).map((m: any) => m.name).sort(), ["Chief Bea", "Junior Bo"]);
+leaky = false;
+r = await get(`/mentor-report${P}`);
+same("nobody asked for, now: all five and the LMS-only one, as before", (r.body?.data?.mentors ?? []).length, 5);
+same("a location that isn't one: 400", (await get(`/mentor-report${P}&location=mars`)).status, 400);
+r = await get(`/mentor-report/details?kind=commission&from=${FROM}&to=${TO}&location=bangalore`);
+check("details, Bangalore: Bo's 9 only, and said back", usdOf(r) === "9" && r.body?.data?.location === "bangalore", JSON.stringify(r.body).slice(0, 300));
+r = await get(`/mentor-report/details?kind=commission&from=${FROM}&to=${TO}&location=bangalore&mentorId=${id(chief)}`);
+check("…asked for Ann by her portal id: nothing", r.status === 200 && r.body?.data?.total === 0 && r.body?.data?.rows?.length === 0, JSON.stringify(r.body).slice(0, 200));
+let n = asked.length;
+r = await get(`/mentor-report/details?kind=classes&from=${FROM}&to=${TO}&location=bangalore&mentorId=${ANN_LMS}`);
+check("…asked for Ann by her LMS id: nothing, and the LMS is not asked for her rows", r.body?.data?.total === 0 && !asked.slice(n).some((a) => a.includes("/mentor-report/details")), asked.slice(n).join(" | "));
+r = await get(`/mentor-report/details?kind=classes&from=${FROM}&to=${TO}&location=bangalore&mentorId=${BEA_LMS}`);
+check("…asked for Bea by her LMS id: her rows", r.body?.data?.total === 1 && r.body?.data?.location === "bangalore" && asked.some((a) => a.includes("/mentor-report/details") && a.includes(`instructorId=${BEA_LMS}`)), JSON.stringify(r.body).slice(0, 200));
+r = await get(`/mentor-report/details?kind=classes&from=${FROM}&to=${TO}&location=bangalore`);
+check("…every Bangalore mentor's: the LMS asked by their addresses", r.status === 200 && asked.at(-1)!.includes("emails=") && asked.at(-1)!.includes("bea%40e2e.test") && !asked.at(-1)!.includes("ann%40"), asked.at(-1));
+r = await get(`/mentor-reviews?instructorId=${BEA_LMS}&from=${FROM}&to=${TO}&location=bangalore`);
+check("reviews, Bangalore: Bea's, said back", r.status === 200 && r.body?.data?.location === "bangalore" && r.body?.data?.total === 1, JSON.stringify(r.body).slice(0, 200));
+n = asked.length;
+r = await get(`/mentor-reviews?instructorId=${ANN_LMS}&from=${FROM}&to=${TO}&location=bangalore`);
+check("…Ann's asked as Bangalore: not found, and her reviews are not asked of the LMS", r.status === 404 && !asked.slice(n).some((a) => a.includes("/instructor-reviews/")), `${r.status} ${asked.slice(n).join(" | ")}`);
+r = await get(`/mentor-reviews?instructorId=${ANN_LMS}&from=${FROM}&to=${TO}`);
+check("…and with no location: hers, as before, naming none", r.status === 200 && r.body?.data?.total === 1 && !("location" in (r.body?.data ?? {})));
+
 lmsDown = true;
+r = await get(`/mentor-reviews?instructorId=${BEA_LMS}&location=bangalore`);
+check("reviews for an office with the LMS down: nothing shown that could not be checked", r.status === 404, `${r.status}`);
 r = await get(`/mentor-report${P}`);
 check("the LMS down: still answers, says so, commission still shows", r.status === 200 && r.body?.data?.lms?.available === false && !!r.body?.data?.lms?.message
   && (r.body?.data?.mentors ?? []).find((m: any) => m.name === "Chief Ann")?.total?.commission_usd === 52.5, JSON.stringify(r.body?.data?.lms));

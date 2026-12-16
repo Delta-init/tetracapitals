@@ -3,7 +3,8 @@ import { json, error, forbidden } from "../lib/response";
 import { toObjectId } from "../lib/id";
 import type { AuthUser } from "../auth/middleware";
 import { isAdmin, visibleMentorIds } from "../students/followups";
-import { csManagerReach } from "../lib/userLocation";
+import { csManagerReach, staffIdsIn } from "../lib/userLocation";
+import type { Location } from "../lib/location";
 import { BUILTIN_MENTOR_ROLES } from "../lib/roles";
 import { callLms, lmsConfigured, LmsError } from "../lib/lms";
 import { mentorAttendance, attendanceTotal, type AttendanceDay } from "../students/mentorAttendance";
@@ -36,9 +37,11 @@ const dubaiDay = (iso: string) => new Date(new Date(iso).getTime() + 4 * 3600_00
 const round = (n: number) => Math.round(n * 100) / 100;
 
 /** The portal's mentors this person may see — everyone with a mentor role for an admin (or for the Root portal: null). */
-async function mentorsFor(user: AuthUser | null): Promise<any[]> {
+async function mentorsFor(user: AuthUser | null, only: Location | null = null): Promise<any[]> {
   const roles = { app_role: { $in: [...BUILTIN_MENTOR_ROLES] }, status: { $ne: "inactive" } };
   const projection = { full_name: 1, email: 1, app_role: 1 };
+  // One office's mentors (the Root portal, for somebody it keeps to an office — 2026-12-16): the teams of that location.
+  if (only) return (await col("users").find({ _id: { $in: (await staffIdsIn(only)).map(toObjectId).filter(Boolean) as any[] }, ...roles }, { projection }).toArray()) as any[];
   if (!user || seesAll(user)) return (await col("users").find(roles, { projection }).toArray()) as any[];
   const reach = await csManagerReach(user);
   const ids = reach ? reach.ids : [...((await visibleMentorIds(user)) ?? new Set([user.id]))];
@@ -63,11 +66,15 @@ export const mentorReportDates = (from: unknown, to: unknown): string | null =>
 /**
  * The report itself, for a person here (their reach) or for the Root portal's Reports → Mentors (null: every mentor,
  * as a Super Admin sees it — 2026-10-24).
+ *
+ * `only` (2026-12-16): one office's mentors and nobody else — those whose team is of that location, as a CS Manager
+ * sees their own. The LMS is asked by their addresses, an instructor who isn't one of them is left out, and the
+ * answer says the location so Root can tell it from an answer for everyone.
  */
-export async function mentorReport(user: AuthUser | null, from: string, to: string) {
-  const everyone = seesAll(user);
+export async function mentorReport(user: AuthUser | null, from: string, to: string, only: Location | null = null) {
+  const everyone = !only && seesAll(user);
   const body = { from, to };
-  const portal = await mentorsFor(user);
+  const portal = await mentorsFor(user, only);
   const byEmail = new Map(portal.map((u) => [String(u.email ?? "").trim().toLowerCase(), u]));
 
   // The commission credited to each of them in the dates — their own credits and their pool shares.
@@ -113,6 +120,8 @@ export async function mentorReport(user: AuthUser | null, from: string, to: stri
   }
   for (const m of lmsRows) {
     const key = String(m.email ?? "").toLowerCase();
+    // One office's only: whatever the LMS sends, nobody outside it.
+    if (only && !rows.has(key)) continue;
     const row = rows.get(key) ?? { id: "", name: m.name, email: m.email, role: "", in_lms: true, total: { ...blank }, days: [] };
     Object.assign(row, { in_lms: true, lms_id: String(m.instructorId ?? ""), total: { ...blank, ...m.total }, days: (m.days ?? []).map((d: any) => ({ ...blank, ...d })) });
     rows.set(key, row);
@@ -165,7 +174,28 @@ export async function mentorReport(user: AuthUser | null, from: string, to: stri
   // Different students who booked and who came — the team's, each once (LMS, 2026-10-27; absent from an older LMS).
   const students = lmsRows.length || everyone ? (lmsAnswer?.students ?? null) : { booked: 0, attended: 0 };
   const hrms = { available: att.available, ...(att.message ? { message: att.message } : {}) };
-  return { from: body.from, to: body.to, everyone, mentors, lms, students, hrms };
+  return { from: body.from, to: body.to, everyone, location: only, mentors, lms, students, hrms };
+}
+
+/**
+ * Whether an LMS instructor is one of an office's mentors (2026-12-16) — for a mentor's reviews, which are asked by
+ * the LMS's id: the LMS is asked for that office's mentors by address, and the id must be among them. The LMS not
+ * answering is "no": nothing is shown that could not be checked.
+ */
+export async function instructorInLocation(instructorId: string, only: Location, from: string | null, to: string | null): Promise<boolean> {
+  if (!lmsConfigured()) return false;
+  const emails = (await mentorsFor(null, only)).map((u) => String(u.email ?? "").trim().toLowerCase()).filter(Boolean);
+  if (!emails.length) return false;
+  const today = dubaiDay(new Date().toISOString());
+  const end = isDay(to) ? to : today;
+  const start = isDay(from) ? from : new Date(new Date(`${end}T00:00:00+04:00`).getTime() - 89 * 86_400_000 + 4 * 3600_000).toISOString().slice(0, 10);
+  try {
+    const answer = (await callLms("/mentor-report", { query: { from: start, to: end, emails: emails.join(",") }, verb: "share the mentors' report" })) as any;
+    const mine = new Set(emails);
+    return (answer?.mentors ?? []).some((m: any) => String(m.instructorId ?? "") === instructorId && mine.has(String(m.email ?? "").trim().toLowerCase()));
+  } catch {
+    return false;
+  }
 }
 
 /* ── What is behind each number (the user, 2026-10-27: "each count we can break down … which ones") ──────────────── */
@@ -181,15 +211,21 @@ export const DETAIL_KINDS = [...LMS_KINDS, ...HRMS_KINDS, "commission"];
  * students, meetings (all / cancelled), the Programs, or the commission credits. The same reach as the report: a
  * chief their own team. Null user: the Root portal, every mentor. A reason (string) for bad input.
  */
-export async function mentorReportDetail(user: AuthUser | null, q: Record<string, unknown>): Promise<string | { kind: string; total: number; rows: any[]; lms?: { available: boolean; message?: string } }> {
+export async function mentorReportDetail(user: AuthUser | null, q: Record<string, unknown>, only: Location | null = null): Promise<string | { kind: string; total: number; rows: any[]; location?: Location; lms?: { available: boolean; message?: string } }> {
+  const r = await detailOf(user, q, only);
+  // One office's (2026-12-16): said in the answer, as the report says it.
+  return typeof r === "string" || !only ? r : { ...r, location: only };
+}
+
+async function detailOf(user: AuthUser | null, q: Record<string, unknown>, only: Location | null): Promise<string | { kind: string; total: number; rows: any[]; lms?: { available: boolean; message?: string } }> {
   const kind = String(q.kind ?? "");
   if (!DETAIL_KINDS.includes(kind)) return `kind is one of ${DETAIL_KINDS.join(", ")}`;
   const why = mentorReportDates(q.from, q.to);
   if (why) return why;
   const from = String(q.from), to = String(q.to);
   for (const k of ["mentorId", "programId"]) if (q[k] && !/^[a-f\d]{24}$/i.test(String(q[k]))) return `Invalid ${k}`;
-  const everyone = seesAll(user);
-  const portal = await mentorsFor(user);
+  const everyone = !only && seesAll(user);
+  const portal = await mentorsFor(user, only);
   // One mentor: by their portal id or their LMS id; outside this person's reach, nobody.
   let one: { portalId: string; lmsId: string; email: string } | null = null;
   if (q.mentorId) {
@@ -249,6 +285,8 @@ export async function mentorReportDetail(user: AuthUser | null, q: Record<string
     if (!query.emails) return { kind, total: 0, rows: [] };
   }
   if (one) {
+    // An LMS id asked of one office's mentors: only if it is one of theirs — the LMS is not trusted to cut it.
+    if (one.lmsId && only && !(await instructorInLocation(one.lmsId, only, from, to))) return { kind, total: 0, rows: [] };
     if (one.lmsId) query.instructorId = one.lmsId;
     else if (one.email) query.emails = one.email;
     else return { kind, total: 0, rows: [] };

@@ -106,6 +106,15 @@ check("a call without one, or unknown: 404", (await get(`/calls/${new ObjectId()
   && (await get(`/calls/${d.calls.find((c: any) => c.recordings === 0).id}/recording-link`)).status === 404);
 check("a bad index: 400", (await get(`/calls/${recorded}/recording-link?index=x`)).status === 400);
 
+step("A recording's link for one office (?location, 2026-12-16)");
+// Cee One's team has no location set: Dubai.
+r = await get(`/calls/${recorded}/recording-link?index=0&location=dubai`);
+check("the call's CS is of that office: the link, and the location said back", r.status === 200 && String(r.body.data?.path ?? "").startsWith("/api/calls/recording?") && r.body.data?.location === "dubai", show(r));
+check("…of the other office: none", (await get(`/calls/${recorded}/recording-link?index=0&location=bangalore`)).status === 404);
+check("a location that isn't one: 400", (await get(`/calls/${recorded}/recording-link?index=0&location=mars`)).status === 400);
+r = await get(`/calls/${recorded}/recording-link?index=0`);
+check("no location asked: the link as before, naming none", r.status === 200 && !("location" in (r.body.data ?? {})), show(r));
+
 console.log(`\n${pass} passed, ${fail} failed`);
 await client.close();
 process.exit(fail ? 1 : 0);

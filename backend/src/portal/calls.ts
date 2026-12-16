@@ -2,6 +2,8 @@ import { ObjectId } from "mongodb";
 import { col } from "../db";
 import { toObjectId } from "../lib/id";
 import { CALLS, LINK_TTL_S, recordingCount, recordingPath, recordingSource } from "../students/calls";
+import { staffIdsIn } from "../lib/userLocation";
+import type { Location } from "../lib/location";
 
 /*
  * 3CX calls for the Root portal (2026-10-14): Root's "3CX calls" page and the
@@ -149,12 +151,17 @@ export async function callsForPortal(q: URLSearchParams) {
   };
 }
 
-/** GET /service/calls/:id/recording-link?index= — the path on this server a browser plays it from (10 minutes); null if none. */
-export async function recordingLinkForPortal(id: string, indexRaw: string | null): Promise<{ path: string; expiresIn: number } | null | "bad"> {
+/**
+ * GET /service/calls/:id/recording-link?index= — the path on this server a browser plays it from (10 minutes); null if none.
+ * &location= (2026-12-16): only a call taken by that office's staff — anybody else's is "none", and the answer says
+ * the location back.
+ */
+export async function recordingLinkForPortal(id: string, indexRaw: string | null, only: Location | null = null): Promise<{ path: string; expiresIn: number; location?: Location } | null | "bad"> {
   const oid = toObjectId(id);
   const index = /^\d{1,2}$/.test(indexRaw ?? "0") ? Number(indexRaw ?? 0) : -1;
   if (!oid || index < 0) return "bad";
   const call: any = await col(CALLS).findOne({ _id: oid as any });
   if (!call || !recordingSource(call, index)) return null;
-  return { path: recordingPath(String(call._id), index, "root-portal"), expiresIn: LINK_TTL_S };
+  if (only && !(await staffIdsIn(only)).includes(String(call.user_id ?? ""))) return null;
+  return { path: recordingPath(String(call._id), index, "root-portal"), expiresIn: LINK_TTL_S, ...(only ? { location: only } : {}) };
 }

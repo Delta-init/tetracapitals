@@ -12,7 +12,8 @@ import { loadTeams } from "../students/teams";
 import { studentWorkflow, studentWorkflowStudents, isWorkflowBox } from "../students/studentWorkflow";
 import { csOverview, csDetail, type Period } from "./csOverview";
 import { CallFilterError, callsForPortal, recordingLinkForPortal } from "./calls";
-import { mentorReport, mentorReportDates, mentorReportDetail } from "../functions/mentorReport";
+import { instructorInLocation, mentorReport, mentorReportDates, mentorReportDetail } from "../functions/mentorReport";
+import { LOCATIONS, type Location } from "../lib/location";
 import { meetingsClosedForPortal } from "../functions/meetingsClosed";
 import { lmsConfigured, LmsError } from "../lib/lms";
 import { instructorReviewList, reviewTrouble } from "../functions/instructorReviews";
@@ -193,10 +194,15 @@ export async function handlePortalService(req: Request, path: string): Promise<R
   /* GET /mentor-report?from&to — every mentor's classes, bookings, cancellations, meetings and reviews from the LMS,
      with their commission, day by day (functions/mentorReport.ts, as a Super Admin sees it) — Root's Reports → Mentors
      tab (2026-10-24). GET /mentor-reviews?instructorId&from&to&page — one mentor's reviews in those dates. */
+  /* &location=dubai|bangalore on these three, and on a recording's link (2026-12-16): one office's mentors (or staff)
+     only, for somebody Root keeps to that office — the answer says the location back, so Root can tell it was heard. */
+  const asked = url.searchParams.get("location");
+  const only: Location | null = asked && (LOCATIONS as readonly string[]).includes(asked) ? (asked as Location) : null;
+  if (asked !== null && !only && (/^\/mentor-re/.test(path) || /^\/calls\/[0-9a-f]{24}\/recording-link$/i.test(path))) return refuse(400, "VALIDATION_ERROR", "location is dubai or bangalore");
   if (path === "/mentor-report" && req.method === "GET") {
     const from = url.searchParams.get("from"), to = url.searchParams.get("to");
     const why = mentorReportDates(from, to);
-    return why ? refuse(400, "VALIDATION_ERROR", why) : ok(await mentorReport(null, from!, to!));
+    return why ? refuse(400, "VALIDATION_ERROR", why) : ok(await mentorReport(null, from!, to!, only));
   }
   /* GET /meetings-closed?from&to — CS Portal's student meetings in those days (Dubai days, `to` included, ≤ 400 days)
      with the course payment each became and Converted, as Meetings done works them out, plus the course payments that
@@ -220,13 +226,19 @@ export async function handlePortalService(req: Request, path: string): Promise<R
   if (path === "/commission-plans" && req.method === "GET") return ok(await commissionPlanSummary());
   /* GET /mentor-report/details?kind&from&to[&mentorId&programId] — the rows behind one number (2026-10-27). */
   if (path === "/mentor-report/details" && req.method === "GET") {
-    const r = await mentorReportDetail(null, Object.fromEntries(url.searchParams.entries()));
+    const r = await mentorReportDetail(null, Object.fromEntries(url.searchParams.entries()), only);
     return typeof r === "string" ? refuse(400, "VALIDATION_ERROR", r) : ok(r);
   }
   if (path === "/mentor-reviews" && req.method === "GET") {
     const id = String(url.searchParams.get("instructorId") ?? "");
     if (!/^[a-f\d]{24}$/i.test(id)) return refuse(400, "VALIDATION_ERROR", "instructorId is required");
     try {
+      if (only) {
+        // One office's mentors only: somebody else's reviews are not found, rather than shown.
+        if (!(await instructorInLocation(id, only, url.searchParams.get("from"), url.searchParams.get("to")))) return refuse(404, "NOT_FOUND", "No such mentor in this location");
+        const list = (await instructorReviewList(id, url.searchParams.get("page"), url.searchParams.get("from"), url.searchParams.get("to"))) as Record<string, unknown>;
+        return ok({ ...list, location: only });
+      }
       return ok(await instructorReviewList(id, url.searchParams.get("page"), url.searchParams.get("from"), url.searchParams.get("to")));
     } catch (err) {
       return refuse(502, "LMS_UNAVAILABLE", reviewTrouble(err));
@@ -265,7 +277,7 @@ export async function handlePortalService(req: Request, path: string): Promise<R
   }
   const recMatch = path.match(/^\/calls\/([0-9a-f]{24})\/recording-link$/i);
   if (recMatch && req.method === "GET") {
-    const link = await recordingLinkForPortal(recMatch[1]!, url.searchParams.get("index"));
+    const link = await recordingLinkForPortal(recMatch[1]!, url.searchParams.get("index"), only);
     if (link === "bad") return refuse(400, "VALIDATION_ERROR", "Invalid call or recording");
     if (!link) return refuse(404, "NOT_FOUND", "No recording for this call");
     return ok(link);
