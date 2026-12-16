@@ -87,6 +87,7 @@ const row = (c: any) => ({
   student_code: c.student_code ?? "",
   recordings: recordingCount(c),
   reason: c.reason ?? "",
+  not_student: !!c.not_student,
 });
 
 /** Midnight UAE time today, as a UTC timestamp. */
@@ -101,7 +102,7 @@ const count = (status: string) => ({ $sum: { $cond: [{ $eq: ["$status", status] 
 /**
  * POST /api/functions/getCalls
  * Body: { studentId } — that student's calls; or
- *       { range: "today"|"7"|"30"|"90", status?, direction?, teams?: string[], people?: string[] } — calls in that period.
+ *       { range: "today"|"7"|"30"|"90", status?, direction?, studentsOnly?, teams?: string[], people?: string[] } — calls in that period.
  *       (`person`, one key, still works.) Ticked teams and people narrow the list and totals together (the user, 2026-10-27).
  * Returns: { calls (newest first, capped), total, truncated, stats, people, teams, threecx, can_sync }
  * — stats and people cover every matching call, not only the ones listed; `people` only the ticked teams'.
@@ -127,6 +128,8 @@ export async function getCalls(req: Request, user: AuthUser): Promise<Response> 
   }
   if (["answered", "missed", "no_answer"].includes(body?.status)) and.push({ status: body.status });
   if (["in", "out"].includes(body?.direction)) and.push({ direction: body.direction });
+  // "Students only": leave out calls with numbers that aren't students' (kept since 2026-12-16).
+  if (body?.studentsOnly === true) and.push({ not_student: { $ne: true } });
   const base = and.length ? { $and: and } : {};
 
   // Per person over everything matching (the person filter narrows the list and totals, not this table).

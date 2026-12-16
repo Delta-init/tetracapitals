@@ -10,6 +10,7 @@ import { CALLS, LINK_TTL_S, recordingCount, recordingPath, recordingSource } fro
  * totals and a per-person table — in the shape every portal answers Root with,
  * and each person's email so Root can put one person's calls together across
  * portals. Root asks with its portal secret (portal/service.ts). Read only.
+ * Since 2026-12-16 also our staff's calls with numbers that aren't students' (contactKind "").
  *
  * Days are Dubai days (YYYY-MM-DD); none → the last 7. A recording plays the
  * way it does here: a link signed by this server for 10 minutes, which Root
@@ -138,7 +139,7 @@ export async function callsForPortal(q: URLSearchParams) {
         userEmail: emailOf.get(userId) ?? "",
         person: personKey(userId, userId ? "" : c.extension ?? ""),
         contact: [c.student_name, c.student_code].filter(Boolean).join(" · "),
-        contactKind: "student",
+        contactKind: c.not_student ? "" : "student", // a staff call with another number (2026-12-16), as Draw sends one with no lead
         recordings: recordingCount(c),
       };
     }),

@@ -64,7 +64,8 @@ export async function csReportForPortal(q: Q, scope: { reach: Set<string> | null
     col("course_upgrades").find({ status: { $ne: "cancelled" } }, { projection: { student_id: 1, course: 1, plan: 1, status: 1, created_by: 1, created_by_name: 1, created_at: 1, "quote.dueAed": 1 } }).toArray(),
     col("student_followup_events").find({ at: { $gte: iso(ctx.since || 0), ...(ctx.until < Number.MAX_SAFE_INTEGER ? { $lt: iso(ctx.until) } : {}) } } as any,
       { projection: { followup_id: 1, student_id: 1, at: 1, by_id: 1, by_name: 1, kind: 1, stage_from: 1, stage_to: 1, text: 1, client_said: 1 } }).toArray(),
-    col("student_calls").find({ started_at: { $gte: iso(ctx.since || 0), ...(ctx.until < Number.MAX_SAFE_INTEGER ? { $lt: iso(ctx.until) } : {}) } } as any,
+    // Calls with students only — not the ones kept with other numbers (students/calls.ts not_student, 2026-12-16).
+    col("student_calls").find({ started_at: { $gte: iso(ctx.since || 0), ...(ctx.until < Number.MAX_SAFE_INTEGER ? { $lt: iso(ctx.until) } : {}) }, not_student: { $ne: true } } as any,
       { projection: { user_id: 1, user_name: 1, started_at: 1, direction: 1, status: 1, answered: 1, talk_seconds: 1, recording_ids: 1, student_id: 1, student_name: 1, student_code: 1, number: 1 } }).toArray(),
     col("commission_credits").find({ is_pool: { $ne: true } }, { projection: { recipient_id: 1, recipient_name: 1, commission_usd: 1, requested_at: 1, created_date: 1, student_id: 1, student_name: 1, level: 1, transaction_type: 1, status: 1, transaction_id: 1 } }).toArray(),
     col("students").find({ onboarded: true, onboarded_at: { $type: "string" } }, { projection: { full_name: 1, student_code: 1, primary_mentor_id: 1, primary_mentor_name: 1, onboarded_at: 1, onboarded_by_name: 1, finance_invoice_id: 1, created_date: 1 } }).toArray(),

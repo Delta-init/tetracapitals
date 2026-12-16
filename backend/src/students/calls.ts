@@ -12,8 +12,12 @@ import { threecxConfigured, threecxFetch, threecxJson } from "../lib/threecx";
    History) is read for the last few hours, and every call between a
    student's number and the phone system is kept in `student_calls`: when,
    in / out, answered or missed, who took it (3CX extension), ringing and
-   talking time, and its recordings. Calls with numbers that aren't
-   students are ignored. The first run reaches 90 days back.
+   talking time, and its recordings. A call with a number that isn't a
+   student's is kept too when one of our own staff made or took it (their
+   extension is on their account) — `not_student`, no student on it — so
+   each person's Calls show everything, as the Draw portal does (the user,
+   2026-12-16); left out of the CS report and of anything about students.
+   Other calls are ignored. The first run reaches 90 days back.
 
    Recordings are never copied: they play from 3CX through the backend on a
    short-lived signed link, so the 3CX key never reaches a browser.
@@ -35,7 +39,7 @@ const PAGE = 500;
 const TICK_MS = 60_000;                  // every minute, so a call shows on the Calls page soon after it ends
 /** How 3CX's rows are read into calls; when it changes, the next run reads the 90 days again (calls are keyed, so none
  *  is kept twice). 2 — a call is the rows sharing its call history id, its main row the lowest Indent (V20 sends 1). */
-const PARSER = 2;
+const PARSER = 3; // 3 — calls of our staff with numbers that aren't students' are kept too (2026-12-16)
 const LOCK_MS = 15 * 60_000;
 const EXTENSIONS_EVERY_MS = 6 * 3_600_000;
 export const LINK_TTL_S = 10 * 60;
@@ -136,15 +140,19 @@ export interface ParsedCall {
   recording_url: string;
   reason: string;
   rows: number;
+  /** Nobody on the call is a student — one of our staff with another number. */
+  not_student: boolean;
 }
 
 /**
  * One call (its rows) → what we keep, when one end of it is a student's
  * number (`isStudent`); null otherwise. The student's end is found by its
  * number, not by 3CX's DN type codes: extensions and trunks have short
- * numbers and never match.
+ * numbers and never match. With `isStaff`, a call with an outside number
+ * that isn't a student's is kept too when the extension that took it is one
+ * of our staff's (`not_student`); calls between extensions never are.
  */
-export function parseCall(group: any[], isStudent: (numberKey: string) => boolean): ParsedCall | null {
+export function parseCall(group: any[], isStudent: (numberKey: string) => boolean, isStaff?: (extension: string) => boolean): ParsedCall | null {
   // The main row: the lowest Indent (V20: 1 on every row; older: 0), the earliest of those.
   const top = Math.min(...group.map(indent));
   const main = group.filter((r) => indent(r) === top).sort((a, b) => text(a?.StartTime).localeCompare(text(b?.StartTime)))[0] ?? group[0];
@@ -152,9 +160,12 @@ export function parseCall(group: any[], isStudent: (numberKey: string) => boolea
   if (!main || !Number.isFinite(started)) return null;
   const src = sideOf(main, "Source");
   const dst = sideOf(main, "Destination");
-  const inbound = !!src.key && isStudent(src.key);
-  if (!inbound && !(dst.key && isStudent(dst.key))) return null;
-  const student = inbound ? src : dst;
+  const outside = (s: Side) => !!s.key && !/^\d{2,6}$/.test(s.dn);
+  const studentIn = !!src.key && isStudent(src.key);
+  const notStudent = !studentIn && !(dst.key && isStudent(dst.key));
+  if (notStudent && (!isStaff || (!outside(src) && !outside(dst)))) return null;
+  const inbound = notStudent ? outside(src) : studentIn;
+  const student = inbound ? src : dst; // the other end: the student's number, or the outside number
 
   // Who took it: an extension on a row that talked (a queue call is answered on a row under the main one) —
   // the far end first; never the student's own end.
@@ -170,6 +181,7 @@ export function parseCall(group: any[], isStudent: (numberKey: string) => boolea
   const answered = talked.length > 0 || main.Answered === true;
   // Rows under the main one first: the main row of a queue call names the queue, not who answered.
   const taker = [...talked.filter((r) => indent(r) > top), ...talked.filter((r) => indent(r) === top)].map(extOf).find(Boolean) ?? extOf(main);
+  if (notStudent && !(taker && isStaff!(taker.dn))) return null;
 
   const recording_ids = [...new Set(group.flatMap((r) => [r?.SrcRecId, r?.DstRecId]).map(Number))].filter((n) => Number.isInteger(n) && n > 0);
   const recording_url = String(group.map((r) => r?.RecordingUrl).find((u) => typeof u === "string" && u) ?? "");
@@ -197,6 +209,7 @@ export function parseCall(group: any[], isStudent: (numberKey: string) => boolea
     recording_url,
     reason: String(main.Reason ?? ""),
     rows: group.length,
+    not_student: notStudent,
   };
 }
 
@@ -260,6 +273,11 @@ export function extensionUser(users: Map<string, any[]>, ext: string, agentName?
   const active = on.filter((u) => u.status !== "inactive");
   return on.find((u) => namesUser(agentName, u))
     ?? active.find((u) => ["cs", "cs_manager"].includes(u.app_role)) ?? active[0] ?? on[0];
+}
+
+/** One of our staff's extensions: someone with a portal role is on it (the Sales role's accounts are not staff here). */
+export function isStaffExtension(users: Map<string, any[]>, ext: string): boolean {
+  return (users.get(ext) ?? []).some((u) => u.app_role && u.app_role !== "sales");
 }
 
 /** Calls nobody was matched to yet get their person once that person's extension is known (history is never re-assigned). */
@@ -337,9 +355,10 @@ async function syncWindow(from: number, to: number, students: Map<string, any>, 
   const rows = await fetchWindow(from, to);
   const ops: any[] = [];
   for (const group of groupRows(rows)) {
-    const c = parseCall(group, (k) => students.has(k));
-    const s = c ? students.get(c.number_key) : null;
-    if (!c || !s) continue; // not a call with a student
+    const c = parseCall(group, (k) => students.has(k), (ext) => isStaffExtension(users, ext));
+    if (!c) continue; // not a call with a student, nor one of our staff's
+    const s = c.not_student ? null : students.get(c.number_key);
+    if (!c.not_student && !s) continue;
     const u = c.extension ? extensionUser(users, c.extension, c.agent_name) : null;
     ops.push({
       updateOne: {
@@ -347,10 +366,10 @@ async function syncWindow(from: number, to: number, students: Map<string, any>, 
         update: {
           $set: {
             ...c,
-            student_id: String(s._id),
-            student_name: String(s.full_name ?? "").trim(),
-            student_code: String(s.student_code ?? ""),
-            mentor_id: String(s.primary_mentor_id ?? ""),
+            student_id: s ? String(s._id) : "",
+            student_name: s ? String(s.full_name ?? "").trim() : "",
+            student_code: s ? String(s.student_code ?? "") : "",
+            mentor_id: s ? String(s.primary_mentor_id ?? "") : "",
             user_id: u ? String(u._id) : "",
             user_name: u ? String(u.full_name ?? "") : "",
             synced_at: now,
@@ -368,7 +387,7 @@ async function syncWindow(from: number, to: number, students: Map<string, any>, 
     inserted = r.upsertedCount;
     updated = r.modifiedCount;
     // An answered call with them, either way, is their last call (students/touch.ts) — an unanswered one is not.
-    await noteAnsweredCalls(ops.filter((o: any) => o.updateOne.update.$set.status === "answered")
+    await noteAnsweredCalls(ops.filter((o: any) => o.updateOne.update.$set.status === "answered" && o.updateOne.update.$set.student_id)
       .map((o: any) => ({ id: o.updateOne.update.$set.student_id, at: o.updateOne.update.$set.started_at })));
   }
   return { rows: rows.length, calls: ops.length, inserted, updated };

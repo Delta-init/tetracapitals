@@ -35,6 +35,8 @@ export default function StudentCalls() {
   const [range, setRange] = useState('7');
   const [status, setStatus] = useState('all');
   const [direction, setDirection] = useState('all');
+  // Calls with numbers that aren't students' are kept too (2026-12-16); "Students only" leaves them out.
+  const [who, setWho] = useState('all');
   const [teamIds, setTeamIds] = useState([]);
   const [personKeys, setPersonKeys] = useState([]);
   const [q, setQ] = useState('');
@@ -43,11 +45,12 @@ export default function StudentCalls() {
   const [testing, setTesting] = useState(false);
 
   const { data, isLoading, isFetching, error } = useQuery({
-    queryKey: ['calls', 'list', range, status, direction, teamIds, personKeys],
+    queryKey: ['calls', 'list', range, status, direction, who, teamIds, personKeys],
     queryFn: async () => (await base44.functions.invoke('getCalls', {
       range,
       status: status === 'all' ? '' : status,
       direction: direction === 'all' ? '' : direction,
+      studentsOnly: who === 'students',
       teams: teamIds,
       people: personKeys,
     })).data,
@@ -55,7 +58,7 @@ export default function StudentCalls() {
     refetchInterval: 60_000,
     placeholderData: keepPreviousData,
   });
-  useEffect(() => setShown(PAGE), [range, status, direction, teamIds, personKeys, q]);
+  useEffect(() => setShown(PAGE), [range, status, direction, who, teamIds, personKeys, q]);
 
   const calls = data?.calls || [];
   const stats = data?.stats || {};
@@ -86,7 +89,7 @@ export default function StudentCalls() {
     try {
       const r = (await base44.functions.invoke('syncCallsNow', {})).data;
       if (r?.message) toast.info(r.message);
-      else toast.success(r?.inserted ? `${r.inserted} new call${r.inserted === 1 ? '' : 's'} with students` : 'Up to date — no new calls with students');
+      else toast.success(r?.inserted ? `${r.inserted} new call${r.inserted === 1 ? '' : 's'}` : 'Up to date — no new calls');
       queryClient.invalidateQueries({ queryKey: ['calls'] });
     } catch (e) {
       toast.error(e?.message || 'The sync failed');
@@ -98,7 +101,7 @@ export default function StudentCalls() {
   const exportCsv = () => {
     const head = ['When', 'Student', 'Code', 'Number', 'Direction', 'Result', 'Who', 'Extension', 'Talk (seconds)', 'Ring (seconds)', 'Recorded'];
     const lines = [head, ...rows.map(c => [
-      new Date(c.started_at).toLocaleString('en-GB'), c.student_name, c.student_code, c.number, c.direction === 'in' ? 'Incoming' : 'Outgoing',
+      new Date(c.started_at).toLocaleString('en-GB'), c.not_student ? 'Not a student' : c.student_name, c.student_code, c.number, c.direction === 'in' ? 'Incoming' : 'Outgoing',
       RESULTS[c.status]?.label || c.status, c.user_name || c.agent_name, c.extension, c.talk_seconds, c.ring_seconds, c.recordings ? 'yes' : 'no',
     ])];
     const csv = lines.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
@@ -118,7 +121,7 @@ export default function StudentCalls() {
           <div>
             <PageTitle eyebrow="Students" icon={PhoneIncoming}>Calls</PageTitle>
             <p className="mt-2 max-w-3xl text-sm text-slate-500 sm:text-base">
-              Every call with a student through 3CX — in or out, answered or missed, who took it, how long, and the recording.
+              Every 3CX call our people made or took — with students, and with other numbers — in or out, answered or missed, who took it, how long, and the recording.
             </p>
           </div>
           {data?.can_sync && (
@@ -203,6 +206,13 @@ export default function StudentCalls() {
                   <SelectItem value="out">Outgoing</SelectItem>
                 </SelectContent>
               </Select>
+              <Select value={who} onValueChange={(v) => v && setWho(v)}>
+                <SelectTrigger className="h-9 w-40"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All calls</SelectItem>
+                  <SelectItem value="students">Students only</SelectItem>
+                </SelectContent>
+              </Select>
               {(teams.length > 1 || teamIds.length > 0) && (
                 <div className="w-56">
                   <MultiSelect value={teamIds} onChange={pickTeams} options={teamOptions}
@@ -236,14 +246,18 @@ export default function StudentCalls() {
                   ) : error ? (
                     <tr><td colSpan={7} className="py-12 text-center text-rose-600">{error.message || 'Could not load the calls'}</td></tr>
                   ) : rows.length === 0 ? (
-                    <tr><td colSpan={7} className="py-12 text-center text-slate-400">{calls.length ? 'No calls match the search.' : 'No calls with students in this period.'}</td></tr>
+                    <tr><td colSpan={7} className="py-12 text-center text-slate-400">{calls.length ? 'No calls match the search.' : 'No calls in this period.'}</td></tr>
                   ) : rows.slice(0, shown).map(c => (
                     <tr key={c.id}
                       className="cursor-pointer border-b border-slate-100 align-top hover:bg-cyan-50/40"
-                      onClick={(e) => { if (!e.target.closest('button, a, audio')) navigate(`${createPageUrl('StudentDetail')}?id=${c.student_id}`); }}>
+                      onClick={(e) => { if (c.student_id && !e.target.closest('button, a, audio')) navigate(`${createPageUrl('StudentDetail')}?id=${c.student_id}`); }}>
                       <td className="whitespace-nowrap px-3 py-2.5 text-slate-700">{fmtWhen(c.started_at)}</td>
                       <td className="px-3 py-2.5">
-                        <Link to={`${createPageUrl('StudentDetail')}?id=${c.student_id}`} className="font-medium text-slate-900 hover:text-blue-600">{c.student_name || 'Student'}</Link>
+                        {c.not_student ? (
+                          <span className="text-slate-500">Not a student</span>
+                        ) : (
+                          <Link to={`${createPageUrl('StudentDetail')}?id=${c.student_id}`} className="font-medium text-slate-900 hover:text-blue-600">{c.student_name || 'Student'}</Link>
+                        )}
                         <div className="whitespace-nowrap text-xs text-slate-400"><span className="font-mono">{c.student_code}</span>{c.student_code && c.number ? ' · ' : ''}{c.number}</div>
                       </td>
                       <td className="px-3 py-2.5"><CallResult call={c} /></td>
