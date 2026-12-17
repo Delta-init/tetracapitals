@@ -13,6 +13,7 @@ import { Plus, TrendingUp, TrendingDown, DollarSign, Award, Wallet, Eye, Users, 
 import { Input } from "@/components/ui/input";
 import FundingRequestForm, { PaymentDetails } from "../components/funding/FundingRequestForm";
 import TagChips from "../components/funding/TagChips";
+import MeetingByDialog, { MeetingByCell } from "../components/funding/MeetingByDialog";
 import { useFinanceLink, WithAccountsBadge, FinanceApprovalNote } from "../components/funding/FinanceApproval";
 import {
   canCreateFundingTransaction,
@@ -37,6 +38,7 @@ const two = (n) => (n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, 
 
 export default function MyFundingRequests() {
   const [currentUser, setCurrentUser] = useState(null);
+  const [meetingByTx, setMeetingByTx] = useState(null);   // "Meeting By" being changed (CS Manager, Super Admin)
   const [showAddDialog, setShowAddDialog] = useState(false);
   const [activeTab, setActiveTab] = useState('my');
   const [dateFrom, setDateFrom] = useState('');
@@ -757,7 +759,7 @@ export default function MyFundingRequests() {
                                   </TableCell>
                                   <TableCell className="font-medium">{transaction.student_name}</TableCell>
                                   <TableCell className="font-mono text-sm text-blue-600">{transaction.student_code}</TableCell>
-                                  <TableCell className="text-sm">{transaction.meeting_mentor_name || '-'}</TableCell>
+                                  <TableCell className="text-sm"><MeetingByCell transaction={transaction} user={currentUser} onEdit={setMeetingByTx} /></TableCell>
                                   <TableCell className="font-mono text-sm">{transaction.mt5_login || '-'}</TableCell>
                                   <TableCell className="font-semibold text-gray-900">${transaction.amount_usd?.toFixed(2)}<PaymentDetails tx={transaction} /></TableCell>
                                   {!isAssistance && (
@@ -940,7 +942,7 @@ export default function MyFundingRequests() {
                                 {transaction.primary_mentor_name}
                               </TableCell>
                               <TableCell className="text-sm">
-                                {transaction.meeting_mentor_name || '-'}
+                                <MeetingByCell transaction={transaction} user={currentUser} onEdit={setMeetingByTx} />
                               </TableCell>
                               <TableCell className="font-mono text-sm">
                                 {transaction.mt5_login || '-'}
@@ -969,6 +971,9 @@ export default function MyFundingRequests() {
             </TabsContent>
           )}
         </Tabs>
+
+        {/* "Meeting By", changed after the request was made */}
+        <MeetingByDialog transaction={meetingByTx} onClose={() => setMeetingByTx(null)} />
 
         {/* Add Request Dialog */}
         <Dialog open={showAddDialog} onOpenChange={setShowAddDialog}>
