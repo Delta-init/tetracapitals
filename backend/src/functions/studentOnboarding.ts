@@ -145,20 +145,32 @@ const TEAM_COMMUNITIES: [RegExp, string][] = [
   [/gladiator/i, "https://chat.whatsapp.com/GLyHhwKbEpq5uJbxE10t9Q"],
   [/exp[ae]ndable/i, "https://chat.whatsapp.com/HeET0BqUgbjJxuqbWvHlLk"],
 ];
-/** The student's team's community link: the team of their CS now, else the team stored on them; "" for none. */
-async function teamCommunityOf(s: any): Promise<string> {
+/**
+ * Further channels only one team's students are given, after their team community (the user, 2026-12-17: Team Wall
+ * Street's onboarding also carries The Institutional Trading Room). Each line as it reads in the welcome.
+ */
+const TEAM_EXTRA_CHANNELS: [RegExp, string[]][] = [
+  [/wall\s*street/i, ["- The Institutional Trading Room: https://chat.whatsapp.com/EME3zGnYvYyDY1DNUdD3em"]],
+];
+/** The student's team: their CS's team now, else the team stored on them; "" for none. */
+async function teamNameOf(s: any): Promise<string> {
   const team = s.primary_mentor_id ? (await loadTeams()).teamOf(s.primary_mentor_id) : null;
-  const name = String(team?.name || s.team_name || "");
-  return TEAM_COMMUNITIES.find(([re]) => re.test(name))?.[1] ?? "";
+  return String(team?.name || s.team_name || "");
 }
+/** That team's community link; "" for none. */
+const teamCommunityFor = (team: string) => TEAM_COMMUNITIES.find(([re]) => re.test(team))?.[1] ?? "";
+/** That team's further channels, as welcome lines; [] for none. */
+const teamExtraChannelsFor = (team: string) => TEAM_EXTRA_CHANNELS.find(([re]) => re.test(team))?.[1] ?? [];
 
 /** The welcome for this student — the email (subject, message) and the WhatsApp (the same message). */
-function welcome(s: any, teamCommunity = "", location: Location = "dubai") {
+function welcome(s: any, teamCommunity = "", location: Location = "dubai", extraChannels: string[] = []) {
   const name = firstName(s.full_name);
+  const lines = [...(teamCommunity ? [`- Your Team Community: ${teamCommunity}`] : []), ...extraChannels];
   const message = (location === "bangalore" ? WELCOME_BANGALORE : WELCOME).replace("{name}", name || "Student")
-    // Only the team's own community (the user, 2026-11-05: the two general ones are gone); no team link, no section.
-    .replace("{team_community}", teamCommunity
-      ? `\n*Community Channels*\nTo foster collaboration and communication, please join your team community using the link below:\n\n- Your Team Community: ${teamCommunity}\n`
+    // Only the team's own community (the user, 2026-11-05: the two general ones are gone), and its team's further
+    // channels; none of them, no section.
+    .replace("{team_community}", lines.length
+      ? `\n*Community Channels*\nTo foster collaboration and communication, please join ${lines.length > 1 ? "using the links below" : "your team community using the link below"}:\n\n${lines.join("\n")}\n`
       : "");
   return { subject: `Welcome to Delta Trading Academy${name ? `, ${name}` : ""}!`, body: message, text: message };
 }
@@ -225,7 +237,7 @@ function asHtml(text: string, subject: string): string {
 /** The email's plain-text part: the message without the *stars*. */
 const asText = (text: string) => text.replace(/\*([^*\n]+)\*/g, "$1");
 /** The welcome and its email, for tests and previews. */
-export const onboardingEmail = { welcome, asHtml, asText, logo: LOGO };
+export const onboardingEmail = { welcome, asHtml, asText, logo: LOGO, teamCommunityFor, teamExtraChannelsFor };
 
 /** POST /api/functions/getOnboardingDraft { studentId } — what the Onboarding window opens with. */
 export async function getOnboardingDraft(req: Request, user: AuthUser): Promise<Response> {
@@ -233,7 +245,8 @@ export async function getOnboardingDraft(req: Request, user: AuthUser): Promise<
   const s = await studentFor(body, user);
   if (s instanceof Response) return s;
   // Bangalore or Dubai: the student's CS's team; no CS, the sender's (2026-11-25).
-  const w = welcome(s, await teamCommunityOf(s), await locationOfUser(s.primary_mentor_id || user.id));
+  const team = await teamNameOf(s);
+  const w = welcome(s, teamCommunityFor(team), await locationOfUser(s.primary_mentor_id || user.id), teamExtraChannelsFor(team));
   const emails = String(s.email ?? "").match(/[^\s,;<>]+@[^\s,;<>]+\.[^\s,;<>]+/g) ?? [];
   const numbers = intlNumbers(s.phone);
   const whatsAppWhyNot = !isCsLike(user.app_role) ? "WhatsApp goes from a CS's own WhatsApp — only a CS or CS Manager can send it"
