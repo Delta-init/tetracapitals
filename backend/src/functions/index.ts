@@ -8,6 +8,7 @@ import { releaseDailyPayout } from "./releaseDailyPayout";
 import { resetUserPassword } from "./resetUserPassword";
 import { setUserStatus } from "./setUserStatus";
 import { masterEditTransaction, masterDeleteTransaction, masterBulkEditTransactions } from "./masterEditTransaction";
+import { setFundingMeetingMentor } from "./fundingMeetingMentor";
 import { deleteFundingRequest } from "../finance/fundingDelete";
 import { wipeData } from "./wipeData";
 import { getReportsData } from "./getReportsData";
@@ -378,6 +379,7 @@ const AUTHED: Record<string, AuthedHandler> = {
   masterDeleteTransaction,
   deleteFundingRequest,
   masterBulkEditTransactions,
+  setFundingMeetingMentor,
   creditCommission,
   releaseCommission,
   approveCommissionPeriod,

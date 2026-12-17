@@ -21,6 +21,7 @@ import ProcessFundingDialog from "../components/funding/ProcessFundingDialog.jsx
 import AddTransactionDialog from "../components/funding/AddTransactionDialog";
 import BulkImportDialog from "../components/funding/BulkImportDialog";
 import TagChips from "../components/funding/TagChips";
+import MeetingByDialog, { MeetingByCell } from "../components/funding/MeetingByDialog";
 import { 
   canProcessFundingTransaction,
   canCreateFundingTransaction,
@@ -40,6 +41,7 @@ import { DeleteFundingButton } from "../components/funding/DeleteFundingRequest"
 
 export default function FundingRequests() {
   const [currentUser, setCurrentUser] = useState(null);
+  const [meetingByTx, setMeetingByTx] = useState(null);   // "Meeting By" being changed (CS Manager, Super Admin)
   const [filterStatus, setFilterStatus] = useState('all');
   const [filterType, setFilterType] = useState('all');
   const [filterDateFrom, setFilterDateFrom] = useState('');
@@ -911,7 +913,7 @@ export default function FundingRequests() {
                           ) : '-'}
                         </TableCell>
                         <TableCell className="text-sm">
-                          {transaction.meeting_mentor_name || '-'}
+                          <MeetingByCell transaction={transaction} user={currentUser} onEdit={setMeetingByTx} />
                         </TableCell>
                         <TableCell className="font-mono text-sm">
                           {transaction.mt5_login || '-'}
@@ -1018,6 +1020,9 @@ export default function FundingRequests() {
           }}
           onProcess={handleProcessSubmit}
         />
+
+        {/* "Meeting By", changed after the request was made */}
+        <MeetingByDialog transaction={meetingByTx} onClose={() => setMeetingByTx(null)} />
 
         {/* Commission credited breakdown for a clicked transaction */}
         <Dialog open={!!creditsTx} onOpenChange={(o) => { if (!o) setCreditsTx(null); }}>
