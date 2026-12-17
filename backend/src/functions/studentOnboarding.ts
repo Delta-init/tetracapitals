@@ -5,6 +5,7 @@ import type { AuthUser } from "../auth/middleware";
 import { visibleMentorIds, isStudentOf } from "../students/followups";
 import { salesBonusOf } from "./studentFollowups";
 import { recordHistory } from "../students/history";
+import { loadTeams } from "../students/teams";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { sendMail, mailConfigured, type MailAttachment } from "../lib/mailer";
@@ -120,10 +121,24 @@ T: 971 4 399 9128
 M: 971 52 419 2022
 www.deltainstitutions.com`;
 
-/** The welcome for this student — the email (subject, message) and the WhatsApp (the same message). */
-function welcome(s: any) {
+/**
+ * Community channels only one team's students are given (2026-12-17), listed under the Student Online Community.
+ * Matched on the team's name without case or spacing, so "Team Wall Street" and "wall street" are the same team.
+ */
+const TEAM_CHANNELS: { team: string; line: string }[] = [
+  { team: "teamwallstreet", line: "- The Institutional Trading Room: https://chat.whatsapp.com/EME3zGnYvYyDY1DNUdD3em" },
+];
+const teamKey = (team: unknown) => {
+  const k = String(team ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  return k.startsWith("team") ? k : `team${k}`;
+};
+const COMMUNITY = "- Student Online Community: https://chat.whatsapp.com/DIXG2tN38ePJGvubmHg63j";
+
+/** The welcome for this student, on `team` — the email (subject, message) and the WhatsApp (the same message). */
+function welcome(s: any, team: unknown = s?.team_name) {
   const name = firstName(s.full_name);
-  const message = WELCOME.replace("{name}", name || "Student");
+  const extra = TEAM_CHANNELS.filter((c) => c.team === teamKey(team)).map((c) => c.line);
+  const message = WELCOME.replace("{name}", name || "Student").replace(COMMUNITY, [COMMUNITY, ...extra].join("\n"));
   return { subject: `Welcome to Delta Trading Academy${name ? `, ${name}` : ""}!`, body: message, text: message };
 }
 
@@ -191,7 +206,9 @@ export async function getOnboardingDraft(req: Request, user: AuthUser): Promise<
   const body: any = await req.json().catch(() => ({}));
   const s = await studentFor(body, user);
   if (s instanceof Response) return s;
-  const w = welcome(s);
+  // The team stored on the student, or — on one stored before teams were — their CS's team now.
+  const team = s.team_name || (s.primary_mentor_id ? (await loadTeams()).teamOf(s.primary_mentor_id)?.name : "") || "";
+  const w = welcome(s, team);
   const emails = String(s.email ?? "").match(/[^\s,;<>]+@[^\s,;<>]+\.[^\s,;<>]+/g) ?? [];
   const numbers = intlNumbers(s.phone);
   const whatsAppWhyNot = user.app_role !== "cs" ? "WhatsApp goes from a CS's own WhatsApp — only a CS can send it"
