@@ -11,6 +11,7 @@ import { leadersOf } from "../students/followupReminders";
 import { loadTeams } from "../students/teams";
 import { notify } from "../lib/notify";
 import { toObjectId } from "../lib/id";
+import { keepMt5, mt5LoginOf } from "../students/mt5";
 
 /* ────────────────────────────────────────────────────────────────────────────
    POST /api/v1/integrations/finance/students — a new Delta LMS student.
@@ -193,6 +194,31 @@ async function recordCourseFee(student: { _id: unknown }, fee: CourseFee | null)
   }
 }
 
+/**
+ * The MT5 login the salesperson gave at the close, optional (2026-12-18), kept as one of the student's MT5 accounts.
+ * Never refuses the student: a login that is not a number, or is another student's already, is left out and said in
+ * their history instead, for their CS to sort out.
+ */
+async function recordCloseMt5(studentId: string, login: string, closer: ClosedBy | null, invoiceNumber: string): Promise<void> {
+  if (!login) return;
+  try {
+    const oid = toObjectId(studentId);
+    if (!oid) return;
+    const student: any = await col("students").findOne({ _id: oid as never }, { projection: { full_name: 1, student_code: 1 } });
+    if (!student) return;
+    const kept = await keepMt5(student, login, { email: closer?.email, name: closer?.name || "Sales close" }, "sales_close");
+    if (kept === "saved" || kept === "had") return;
+    const why = kept === "taken" ? "it is another student's already" : "it is not an MT5 login (4–15 digits)";
+    await recordHistory([{
+      student_id: studentId, at: new Date().toISOString(), type: "details_changed",
+      text: `MT5 ${login} from the sales close${invoiceNumber ? ` (invoice ${invoiceNumber})` : ""} was not kept — ${why}`,
+      by_id: null, by_name: "Delta finance", via: "finance",
+    }]);
+  } catch (err) {
+    console.error("[mt5] a sales close's MT5 login was not kept:", err);
+  }
+}
+
 /** The language of their latest close, on a student already here — in their history when it changes. */
 async function recordCloseLanguage(student: { _id: unknown; language?: unknown }, language: string, invoiceNumber: string): Promise<void> {
   const was = String(student.language ?? "");
@@ -296,6 +322,7 @@ export async function handleFinanceStudents(req: Request): Promise<Response> {
   const language = languageOf(body.language);
   const salesCrm = salesCrmOf(body.crm);
   const closer = closedByEntry(body.closedBy);
+  const mt5Login = mt5LoginOf(body.mt5Login);
   // Dubai or Bangalore — the academy picked at the close, or (an older finance) the CRM's.
   const academy = studentLocationOf({ salesCrm: body.crm, academy: body.academy });
   // A DUBAI-STUD (2026-11-20): sold for the Bangalore academy, served by Dubai. Only ever for a Bangalore sale.
@@ -312,6 +339,7 @@ export async function handleFinanceStudents(req: Request): Promise<Response> {
     // Not the language: this close's was set when it first came, and a later close may have set another since.
     await recordCourseFee(already, fee);
     await recordClosedBy(already, closer);
+    await recordCloseMt5(String(already._id), mt5Login, closer, invoiceNumber);
     if (dubaiStudent) await recordDubaiStudent(already, invoiceNumber);
     return ok(answer(already, false, "invoice", "This invoice's student is already here"));
   }
@@ -326,6 +354,7 @@ export async function handleFinanceStudents(req: Request): Promise<Response> {
     await recordCloseLanguage(existing, language, invoiceNumber);
     await recordSalesCrm(existing, salesCrm);
     await recordClosedBy(existing, closer);
+    await recordCloseMt5(String(existing._id), mt5Login, closer, invoiceNumber);
     // Not moved for it either; their money for it is in the Bangalore books all the same.
     if (dubaiStudent) await recordDubaiStudent(existing, invoiceNumber);
     return ok(answer(existing, false, "email", `${email} is already a student here — left as they are${fee ? ", with this course's fees added" : ""}`));
@@ -358,6 +387,7 @@ export async function handleFinanceStudents(req: Request): Promise<Response> {
     createdByName: "Delta LMS (via finance)",
     unique: { field: "finance_invoice_id", value: invoiceId, existing: "invoice", detail: "This invoice's student is already here" },
   });
+  if (created.studentId) await recordCloseMt5(created.studentId, mt5Login, closer, invoiceNumber);
   if (created.created) void tellLeaders(created.studentId, course);
   return ok(created);
 }
