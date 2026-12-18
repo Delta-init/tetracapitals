@@ -16,6 +16,8 @@ import { isStudentOf } from '@/components/students/common';
 import { useCallFlow } from '@/components/followups/CallFlow';
 import { dialInfo } from '@/components/followups/phone';
 import { SalesBonusNote } from '@/components/followups/followupUi';
+import { useStudentMt5 } from '@/components/students/mt5Accounts';
+import { BookMt5CallDialog, mt5Fn } from '@/components/students/mt5Calls';
 
 /* ────────────────────────────────────────────────────────────────────────────
    Onboarded or not. Switching it on opens the welcome — an email and a
@@ -70,7 +72,44 @@ export function OnboardingDialog({ student, open, onOpenChange, callAfterSend = 
   }, [draft]);
 
   const again = !!draft?.onboarded;
-  const close = (o) => { if (!busy) onOpenChange(o); };
+  const close = (o) => { if (!busy && !mt5Open) onOpenChange(o); };
+
+  /* Onboarded, then the MT5 call (the user, 2026-12-14: "when onboarding happening after they need to book call to
+     MT5 also"): a student with no MT5 account and no call booked gets the Book MT5 call form straight after — to book,
+     or to close and book later (their page and the MT5 calls list say Not booked). Until it closes the list is not
+     refreshed, so a row that leaves the Not onboarded list doesn't take the form with it. */
+  const { data: mt5Accounts = [], isFetched: mt5Known } = useStudentMt5(open ? student.id : null);
+  const { data: mt5Calls, isFetched: callsKnown } = useQuery({
+    queryKey: ['student-mt5-calls', student.id],
+    queryFn: () => mt5Fn('getStudentMt5Calls', { studentId: student.id }),
+    enabled: open && !!student.id,
+    retry: false,
+  });
+  const latestCall = mt5Calls?.calls?.[0] ?? null;
+  const needsMt5Call = mt5Known && callsKnown && !mt5Accounts.length && !['booked', 'collected'].includes(latestCall?.status);
+  const [mt5Open, setMt5Open] = useState(false);
+  const after = useRef(null);
+  /** Onboarding done: the MT5 call's form first when it is needed, then the list refreshed and the call (`call`). */
+  const done = (call) => {
+    if (!again && needsMt5Call) {
+      after.current = call;
+      setMt5Open(true);
+      return;
+    }
+    refresh(true);
+    onOpenChange(false);
+    if (call) startCall();
+  };
+  const mt5Closed = (o) => {
+    if (o) return;
+    setMt5Open(false);
+    const call = after.current;
+    after.current = null;
+    refresh(true);
+    onOpenChange(false);
+    if (call) startCall();
+  };
+
   const send = async () => {
     setBusy('send');
     try {
@@ -83,15 +122,13 @@ export function OnboardingDialog({ student, open, onOpenChange, callAfterSend = 
       toast.success(`${name} ${again ? '— onboarding sent again' : 'onboarded'}: ${went} sent`);
       if (res?.failed?.email) toast.warning(`The email did not go: ${res.failed.email}`);
       if (res?.failed?.whatsapp) toast.warning(`The WhatsApp did not go: ${res.failed.whatsapp}`);
-      refresh(true);
-      onOpenChange(false);
     } catch (e) {
       toast.error(e?.message || 'Nothing was sent');
       return;
     } finally {
       setBusy(false);
     }
-    if (callAfterSend) startCall();   // not when the call came first (the Not onboarded page)
+    done(callAfterSend);   // the call not when it came first (the Not onboarded page)
   };
   // Sent, then the call (the user, 2026-10-04): 3CX or phone, as the Call buttons ask — the call log after it takes
   // their MT5, and the sales close's bonus goes to be credited there. Its trouble is never "nothing was sent".
@@ -108,13 +145,13 @@ export function OnboardingDialog({ student, open, onOpenChange, callAfterSend = 
     try {
       await base44.functions.invoke('setOnboarding', { studentId: student.id, onboarded: true });
       toast.success(`${name} marked as onboarded — nothing sent`);
-      refresh(true);
-      onOpenChange(false);
     } catch (e) {
       toast.error(e?.message || 'Could not mark them onboarded');
+      return;
     } finally {
       setBusy(false);
     }
+    done(false);
   };
 
   const ready = (email.on && email.to.trim() && email.subject.trim() && email.body.trim()) || (wa.on && wa.to.trim() && wa.text.trim());
@@ -130,7 +167,10 @@ export function OnboardingDialog({ student, open, onOpenChange, callAfterSend = 
   );
 
   return (
-    <Dialog open={open} onOpenChange={close}>
+    <>
+    {/* Onboarded with no MT5 account: their MT5 call, booked now or later */}
+    {mt5Open && <span onClick={stop}><BookMt5CallDialog open onOpenChange={mt5Closed} student={student} current={latestCall} /></span>}
+    <Dialog open={open && !mt5Open} onOpenChange={close}>
       <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto" onClick={stop}>
         <DialogHeader>
           <DialogTitle>{again ? `Send ${name}'s onboarding again` : `Onboard ${name}`}</DialogTitle>
@@ -146,6 +186,7 @@ export function OnboardingDialog({ student, open, onOpenChange, callAfterSend = 
         ) : draft && (
           <div className="space-y-3">
             <SalesBonusNote bonuses={draft.sales_bonus} />
+            {!again && needsMt5Call && <p className="text-xs text-slate-500">They have no MT5 account yet: once they are onboarded, book their MT5 call with the MT5 Desk.</p>}
             {callAfterSend && <p className="text-xs text-slate-500">Sending starts the call to {name} — log it after, with their MT5 ID.</p>}
             {channel(<Mail className="h-4 w-4 text-slate-500" />, 'Email', email.on, (on) => setEmail(v => ({ ...v, on })), draft.email.can_send, draft.email.why_not, (
               <>
@@ -203,6 +244,7 @@ export function OnboardingDialog({ student, open, onOpenChange, callAfterSend = 
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    </>
   );
 }
 

@@ -1,4 +1,8 @@
+import Usd from '@/components/common/Usd';
+import { poolShares } from '@/components/commission/PoolDistributionCard';
+import { AED_PER_USD, displayCurrency, localNumberFromAed } from '@/components/utils/displayCurrency';
 import React, { useState, useMemo } from 'react';
+import { LocationFilter, useUserLocations, inLocation } from '@/components/common/LocationFilter';
 import { PageTitle } from '@/components/common/PageHeader';
 import { TablePagination, usePagination } from '@/components/common/TablePagination';
 import { base44 } from '@/api/base44Client';
@@ -38,6 +42,9 @@ export default function BonusCommissionReports() {
   // row the backend returns (it already narrows commission to their team).
   const scope = getScope(currentUser) ?? myRole?.data_scope;
   const canSeeAll = !!currentUser && (ADMIN_ROLES.includes(currentUser.app_role) || scope === 'all' || scope === 'downline');
+  // Dubai / Bangalore — by the team each person is on (2026-10-10).
+  const [loc, setLoc] = useState('all');
+  const locOf = useUserLocations(!!canSeeAll);
 
   const { data: credits = [], isLoading } = useQuery({
     queryKey: ['commission-credits'],
@@ -70,6 +77,7 @@ export default function BonusCommissionReports() {
       if (c.is_pool) continue; // pool accruals are shown/distributed separately
       // Scope: non-admin staff only see credits where they are the recipient.
       if (!canSeeAll && c.recipient_id !== currentUser?.id) continue;
+      if (!inLocation(locOf, loc, c.recipient_id)) continue;
       const d = new Date(c.requested_at || c.created_date);
       if (isNaN(d.getTime()) || d < start || d >= end) continue;
       const key = c.recipient_id || c.recipient_name;
@@ -82,12 +90,12 @@ export default function BonusCommissionReports() {
     const rows = Object.values(map).map(r => ({ ...r, total: r.withB + r.withoutB })).sort((a, b) => b.total - a.total);
     const totals = rows.reduce((a, r) => ({ withB: a.withB + r.withB, withoutB: a.withoutB + r.withoutB, total: a.total + r.total, count: a.count + r.count }), { withB: 0, withoutB: 0, total: 0, count: 0 });
     return { rows, totals, byStaff };
-  }, [credits, month, year, canSeeAll, currentUser?.id]);
+  }, [credits, month, year, canSeeAll, currentUser?.id, loc, locOf]);
 
   const detailCredits = selected ? (byStaff[selected.key] || []) : [];
   // 25 rows to a page; the totals and the CSV still use the full lists.
   const { pageItems: pageRows, bar: rowsBar } = usePagination(rows, { resetKey: periodKey });
-  const { pageItems: pageDetailCredits, bar: detailBar } = usePagination(detailCredits, { resetKey: `${periodKey}|${selected?.key}` });
+  const { pageItems: pageDetailCredits, bar: detailBar } = usePagination(detailCredits, { resetKey: `${periodKey}|${selected?.key}`, urlKey: 'detail_page' });
 
   // Bonus POOL groups (positions flagged Pool in the plan). Accrue over the month,
   // split equally among members at month close. Admin-only. One row per group per
@@ -101,6 +109,7 @@ export default function BonusCommissionReports() {
       if ((c.method !== 'bonus_with' && c.method !== 'bonus_without') || !c.is_pool) continue;
       const d = new Date(c.requested_at || c.created_date);
       if (isNaN(d.getTime()) || d < start || d >= end) continue;
+      if (!inLocation(locOf, loc, c.pool_group_id)) continue;
       const key = `${c.method}::${c.pool_group_id || c.pool_group_name || '—'}`;
       if (!g[key]) g[key] = { key, method: c.method, id: c.pool_group_id, name: c.pool_group_name || '—', total: 0, distributed: 0, pending: 0, members: new Map() };
       g[key].total += c.commission_usd || 0;
@@ -111,13 +120,13 @@ export default function BonusCommissionReports() {
       const memberList = [...x.members.values()];
       return { ...x, memberList, share: memberList.length ? x.total / memberList.length : 0, done: x.pending === 0 && x.distributed > 0 };
     }).sort((a, b) => b.total - a.total);
-  }, [credits, month, year, canApprove]);
+  }, [credits, month, year, canApprove, loc, locOf]);
 
   const distributeMutation = useMutation({
     mutationFn: ({ groupId, method }) => base44.functions.invoke('distributeDepositPool', { pool_group_id: groupId, period: periodKey, method }),
     onSuccess: (res) => {
       const d = res?.data || res;
-      if (d?.distributed) toast.success(`Pool distributed: ${money(d.pool_total)} → ${d.members} member(s), ${money(d.share_each)} each`);
+      if (d?.distributed) toast.success(`Pool distributed: ${money(d.pool_total)} → ${poolShares(d)}`);
       else toast.info(d?.reason || 'Nothing to distribute');
       queryClient.invalidateQueries({ queryKey: ['commission-credits'] });
     },
@@ -127,8 +136,8 @@ export default function BonusCommissionReports() {
   const periodLabel = `${MONTHS[month - 1]} ${year}`;
 
   const exportCsv = () => {
-    const headers = ['Staff', 'With Bonus', 'Without Bonus', 'Total', 'Credits'];
-    const csv = [headers.join(','), ...rows.map(r => [`"${r.name}"`, r.withB.toFixed(2), r.withoutB.toFixed(2), r.total.toFixed(2), r.count].join(','))];
+    const headers = ['Staff', 'With Bonus', 'Without Bonus', 'Total', `Total (${displayCurrency()})`, 'Credits'];
+    const csv = [headers.join(','), ...rows.map(r => [`"${r.name}"`, r.withB.toFixed(2), r.withoutB.toFixed(2), r.total.toFixed(2), localNumberFromAed(r.total * AED_PER_USD), r.count].join(','))];
     const blob = new Blob([csv.join('\n')], { type: 'text/csv' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
     a.download = `bonus_commission_${year}_${String(month).padStart(2, '0')}.csv`; a.click();
@@ -143,6 +152,7 @@ export default function BonusCommissionReports() {
             <p className="mt-2 max-w-3xl text-sm text-slate-500 sm:text-base">Bonus commission {canSeeAll ? 'per staff' : '— your earnings'} — released <strong>monthly</strong>. Split into With Bonus and Without Bonus.</p>
           </div>
           <div className="flex items-center gap-2">
+            {canSeeAll && <LocationFilter value={loc} onChange={setLoc} />}
             <select value={month} onChange={e => setMonth(Number(e.target.value))} className="h-9 rounded-md border border-input bg-white px-3 text-sm">
               {MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}
             </select>
@@ -157,15 +167,15 @@ export default function BonusCommissionReports() {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="bg-green-50 border border-green-200 rounded-xl p-4">
             <p className="text-xs text-green-600 font-medium uppercase">With Bonus</p>
-            <p className="text-2xl font-bold text-green-700 mt-1">{money(totals.withB)}</p>
+            <p className="text-2xl font-bold text-green-700 mt-1"><Usd v={totals.withB} /></p>
           </div>
           <div className="bg-amber-50 border border-amber-200 rounded-xl p-4">
             <p className="text-xs text-amber-600 font-medium uppercase">Without Bonus</p>
-            <p className="text-2xl font-bold text-amber-700 mt-1">{money(totals.withoutB)}</p>
+            <p className="text-2xl font-bold text-amber-700 mt-1"><Usd v={totals.withoutB} /></p>
           </div>
           <div className="bg-purple-50 border border-purple-200 rounded-xl p-4">
             <p className="text-xs text-purple-600 font-medium uppercase">Total Bonus Commission</p>
-            <p className="text-2xl font-bold text-purple-700 mt-1">{money(totals.total)}</p>
+            <p className="text-2xl font-bold text-purple-700 mt-1"><Usd v={totals.total} /></p>
           </div>
         </div>
 
@@ -207,8 +217,8 @@ export default function BonusCommissionReports() {
                             {g.memberList.map((m, i) => <Badge key={i} variant="secondary">{m}</Badge>)}
                           </div>
                         </td>
-                        <td className="px-4 py-3 text-right font-bold text-purple-700">{money(g.total)}</td>
-                        <td className="px-4 py-3 text-right text-gray-700">{money(g.share)}</td>
+                        <td className="px-4 py-3 text-right font-bold text-purple-700"><Usd v={g.total} /></td>
+                        <td className="px-4 py-3 text-right text-gray-700"><Usd v={g.share} /></td>
                         <td className="px-4 py-3 text-right">
                           {g.done ? (
                             <Badge className="bg-green-100 text-green-700 border-green-200">Distributed</Badge>
@@ -257,9 +267,9 @@ export default function BonusCommissionReports() {
                   ) : pageRows.map(r => (
                     <tr key={r.key} onClick={() => setSelected(r)} className="border-b hover:bg-blue-50 cursor-pointer">
                       <td className="px-4 py-3 font-medium text-gray-900">{r.name}</td>
-                      <td className="px-4 py-3 text-right text-green-700">{money(r.withB)}</td>
-                      <td className="px-4 py-3 text-right text-amber-700">{money(r.withoutB)}</td>
-                      <td className="px-4 py-3 text-right font-bold text-purple-700">{money(r.total)}</td>
+                      <td className="px-4 py-3 text-right text-green-700"><Usd v={r.withB} /></td>
+                      <td className="px-4 py-3 text-right text-amber-700"><Usd v={r.withoutB} /></td>
+                      <td className="px-4 py-3 text-right font-bold text-purple-700"><Usd v={r.total} /></td>
                       <td className="px-4 py-3 text-center"><Badge variant="secondary">{r.count}</Badge></td>
                       {canApprove && (
                         <td className="px-4 py-3 text-right" onClick={(e) => e.stopPropagation()}>
@@ -279,9 +289,9 @@ export default function BonusCommissionReports() {
                   <tfoot>
                     <tr className="bg-gray-100 border-t-2 border-gray-300 font-bold">
                       <td className="px-4 py-3 text-gray-700">Total ({rows.length})</td>
-                      <td className="px-4 py-3 text-right text-green-700">{money(totals.withB)}</td>
-                      <td className="px-4 py-3 text-right text-amber-700">{money(totals.withoutB)}</td>
-                      <td className="px-4 py-3 text-right text-purple-700">{money(totals.total)}</td>
+                      <td className="px-4 py-3 text-right text-green-700"><Usd v={totals.withB} /></td>
+                      <td className="px-4 py-3 text-right text-amber-700"><Usd v={totals.withoutB} /></td>
+                      <td className="px-4 py-3 text-right text-purple-700"><Usd v={totals.total} /></td>
                       <td className="px-4 py-3 text-center">{totals.count}</td>
                       {canApprove && <td></td>}
                     </tr>
@@ -325,16 +335,16 @@ export default function BonusCommissionReports() {
                         </Badge>
                       </td>
                       <td className="px-3 py-2 text-center">L{c.level} <span className="text-xs text-gray-400">({c.percentage}%)</span></td>
-                      <td className="px-3 py-2 text-right font-mono">{money(c.base_amount)}</td>
+                      <td className="px-3 py-2 text-right font-mono"><Usd v={c.base_amount} /></td>
                       <td className="px-3 py-2 font-mono text-xs text-gray-500">{c.txn_id || '—'}</td>
-                      <td className="px-3 py-2 text-right font-bold text-purple-700">{money(c.commission_usd)}</td>
+                      <td className="px-3 py-2 text-right font-bold text-purple-700"><Usd v={c.commission_usd} /></td>
                     </tr>
                   ))}
                 </tbody>
                 <tfoot>
                   <tr className="bg-gray-100 border-t-2 font-bold">
                     <td colSpan={7} className="px-3 py-2 text-gray-700">Total ({detailCredits.length} credits)</td>
-                    <td className="px-3 py-2 text-right text-purple-700">{money(detailCredits.reduce((s, c) => s + (c.commission_usd || 0), 0))}</td>
+                    <td className="px-3 py-2 text-right text-purple-700"><Usd v={detailCredits.reduce((s, c) => s + (c.commission_usd || 0), 0)} /></td>
                   </tr>
                 </tfoot>
               </table>

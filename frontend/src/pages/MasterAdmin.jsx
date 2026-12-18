@@ -21,7 +21,8 @@ import { startImpersonation } from '../components/utils/ImpersonationContext';
 import { logAction } from '../components/utils/AuditLogger';
 import { TablePagination, usePagination } from '@/components/common/TablePagination';
 
-const PAYMENT_METHODS = ['AED TRANSFER','UPI','CARD PAYMENT','USDT','INR TRANSFER','Cash deposit','Cash Withdrawal','Bank Withdrawal','Other'];
+// POS and Razorpay added (the owner, 2026-11-13). 'Other' stays: this list edits requests already saved, and older ones say it.
+const PAYMENT_METHODS = ['AED TRANSFER','UPI','CARD PAYMENT','POS','USDT','INR TRANSFER','Razorpay','Cash deposit','Pay by link','Cash','Bank Transfer','Cheque','Card','Easebuzz EMI','Tabby','Tabby DGO','Tamara','Tamara KSA','Miles Wallet','BillExPro','Cash Withdrawal','Bank Withdrawal','Other'];
 
 function toLocalInput(iso) {
   if (!iso) return '';
@@ -186,7 +187,7 @@ export default function MasterAdmin() {
   }, [transactions, txSearch, txTypeFilter, txStatusFilter]);
   // Only the rows on screen are paged; select-all and the counts use the whole list.
   const { pageItems: pageTxs, bar: txBar } = usePagination(visibleTxs, { resetKey: `${txSearch}|${txTypeFilter}|${txStatusFilter}` });
-  const { pageItems: pageUsers, bar: usersBar } = usePagination(users);
+  const { pageItems: pageUsers, bar: usersBar } = usePagination(users, { urlKey: 'users_page' });
 
   // ── Bulk selection ─────────────────────────────────────────────────────────
   const toggleSelect = (id) => setSelectedIds(prev => {
@@ -643,6 +644,7 @@ export default function MasterAdmin() {
         <PersonnelForm
           user={personnelForm.user}
           allUsers={users}
+          canEditEmail={['super_admin', 'admin'].includes(currentUser?.app_role)}
           onSubmit={(formData) => {
             if (personnelForm.user) {
               const { password, ...rest } = formData;

@@ -8,6 +8,39 @@ import { isMentorRole } from './roles';
 // climbing stops there even if the Chief has an Up Head of their own (otherwise
 // several Chiefs under one person would merge into a single giant team). Also
 // stops at a missing or non-staff parent so a team never crosses into admins.
+/** A CS Manager over every team — every CS reports to them too (backend lib/scope isAllTeamsCsManager, 2026-10-07). */
+export const isAllTeamsCsManager = (u) => !!u && u.app_role === 'cs_manager' && u.all_teams_cs_manager === true && u.status !== 'inactive';
+
+/* Dubai or Bangalore (2026-10-10): a team's location is its leader's `team_location`; unset is Dubai
+   (backend lib/location.ts). New students go only to their location's teams. */
+export const LOCATIONS = [{ value: 'dubai', label: 'Dubai' }, { value: 'bangalore', label: 'Bangalore' }];
+export const locationLabel = (loc) => (loc === 'bangalore' ? 'Bangalore' : 'Dubai');
+export const teamLocationOf = (leader) => (/bangal|banglo|bengal/i.test(String(leader?.team_location ?? '')) ? 'bangalore' : 'dubai');
+/** A student's location as the Location filter counts it: the server's `current_location` (their team's, or with no
+ *  team the academy they arrived for — backend lib/location.ts currentLocationOf), else their own `location`. */
+export const studentLocationOf = (s) => s?.current_location || (s?.location === 'bangalore' ? 'bangalore' : 'dubai');
+
+/** userId → 'dubai' | 'bangalore' — the location of the team they are on; null for someone on no team. */
+export function locationByUser(users = []) {
+  const byId = {};
+  for (const u of users) byId[u.id] = u;
+  const out = {};
+  for (const u of users) {
+    if (!isMentorRole(u.app_role)) continue;
+    const root = byId[teamRootId(u, byId)];
+    if (root) out[u.id] = teamLocationOf(root);
+  }
+  return out;
+}
+
+/** Somebody's location, as the server decides it (backend lib/userLocation.ts, 2026-10-14): their team's; the CS Manager
+ *  over every team by their own `team_location` (unset Dubai). */
+export function userLocationIn(users = [], userId) {
+  const me = users.find(u => u.id === userId);
+  if (me && me.app_role === 'cs_manager' && me.all_teams_cs_manager === true) return teamLocationOf(me);
+  return locationByUser(users)[userId] || 'dubai';
+}
+
 export function teamRootId(user, byId) {
   let cur = user;
   const seen = new Set();
@@ -54,6 +87,7 @@ export function listTeams(users = []) {
     .map(t => ({
       ...t,
       name: t.leader.team_name || t.leader.full_name || '—',
+      location: teamLocationOf(t.leader),
       members: [...t.members].sort((a, b) =>
         (pickRank(a.app_role) - pickRank(b.app_role)) || String(a.full_name || '').localeCompare(String(b.full_name || ''))),
     }))

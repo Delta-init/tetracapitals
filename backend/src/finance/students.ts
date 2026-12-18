@@ -1,9 +1,10 @@
 import { col } from "../db";
 import { config } from "../config";
-import { ok, refuse, secretMatches, text, isEmail, answer, studentWithEmail, createStudent } from "../students/intake";
+import { ok, refuse, secretMatches, text, isEmail, answer, studentWithEmail, createStudent, madeUpEmail, madeUpNote } from "../students/intake";
 import { lmsEnrolledFields } from "../students/lmsEnrolment";
 import { languageOf } from "../students/language";
-import { salesCrmOf, salesCrmName } from "../students/salesCrm";
+import { salesCrmOf, salesCrmName, CRM_BONUS_CURRENCY } from "../students/salesCrm";
+import { studentLocationOf, locationOf, type Location } from "../lib/location";
 import { closedByEntry, type ClosedBy } from "../students/closedBy";
 import { recordHistory } from "../students/history";
 import { leadersOf } from "../students/followupReminders";
@@ -48,6 +49,21 @@ import { toObjectId } from "../lib/id";
    And who closed it — the sales person in that CRM (students/closedBy.ts): on
    the student's closed_by, once each; a later course can add another.
 
+   And the academy picked at the close — Dubai or Bangalore (`academy`, the
+   user 2026-10-10; lib/location.ts): a new student goes only to that
+   academy's teams and keeps it as `location`; each course's fees say which
+   academy sold it. A student already here stays on their team, whichever
+   academy the new course is from.
+
+   A DUBAI-STUD (the user, 2026-11-20): a Sales CRM, Draw or Remote close for
+   the Bangalore academy, which finance tags DUBAI-STUD and sends with
+   `dubaiStudent: true` beside `academy: "bangalore"`. Served by Dubai — a new
+   one goes to Dubai's teams in Dubai's round and is stored as `location`
+   "dubai" — with `dubai_student` kept on them, so their money stays in the
+   Bangalore books (lib/location.ts moneyLocationOf). The course's fees still
+   say Bangalore: that is the academy it was sold for, in rupees. A student
+   already here is not moved; the flag is set on them all the same.
+
    A new student is told at once: their CS gets "New student" (intake.ts),
    their CS's leaders and the Super Admins a notice of their own (tellLeaders).
 ──────────────────────────────────────────────────────────────────────────── */
@@ -59,18 +75,44 @@ type CourseFee = {
   course: string;
   /** What this course is studied in, from the close; "" when the CRM did not say. */
   language: string;
-  /** Which sales CRM sold it ("delta", "remote", "draw"); "" when finance did not say. */
+  /** Which sales CRM sold it ("delta", "remote", "draw", "banglore"); "" when finance did not say. */
   sales_crm: string;
+  /** The academy picked at the close (lib/location.ts) — Dubai for a finance that did not say, unless the Banglore CRM sold it. */
+  academy: Location;
   currency: string;
   fee_minor: number;
   paid_minor: number;
   balance_minor: number;
   bonus_given: boolean | null;
   bonus_minor: number;
+  /** The bonus's own currency — USD from the sales CRMs since 2026-10-09; a sales CRM's sent with none, USD too (the user, 2026-10-12); absent, the fee's (`currency`). */
+  bonus_currency?: string;
   receipt_url: string;
   receipt_name: string;
+  /**
+   * What the counsellor declared collected at the close, and how, and what accounts recorded against the invoice
+   * (the user, 2026-10-12) — `paid_minor` is the larger of the two. Absent from an older finance.
+   */
+  collected_minor?: number;
+  collected_method?: string;
+  recorded_minor?: number;
+  /** Each payment declared at the close, with its own receipt (the salesperson's upload) — not `payments`, which are
+   *  what accounts recorded (finance/feeUpdates.ts). */
+  declared_payments?: { method: string; amount_minor: number; paid_on: string; receipt_url: string; receipt_name: string }[];
   recorded_at: string;
 };
+
+export const link = (v: unknown) => { const u = text(v, 2048); return /^https?:\/\//i.test(u) ? u : ""; };
+/** Finance's declared payments, each with its receipt — only what is well formed. */
+export function declaredPaymentsOf(raw: unknown): NonNullable<CourseFee["declared_payments"]> {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 20).flatMap((p: any) => {
+    if (!p || typeof p !== "object") return [];
+    const amount = minor(p.amountMinor) ?? 0;
+    const receipt = p.receipt && typeof p.receipt === "object" ? p.receipt : null;
+    return [{ method: text(p.method, 60), amount_minor: amount, paid_on: text(p.paidOn, 20), receipt_url: link(receipt?.url), receipt_name: text(receipt?.name, 200) }];
+  });
+}
 
 const minor = (v: unknown): number | null => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : null);
 
@@ -80,7 +122,7 @@ const minor = (v: unknown): number | null => (typeof v === "number" && Number.is
  * than refused: refusing would cost the student their team, and the money is
  * the part that can be looked up in finance.
  */
-function courseFee(raw: unknown, invoiceId: string, invoiceNumber: string, course: string, language: string, salesCrm: string): CourseFee | null {
+function courseFee(raw: unknown, invoiceId: string, invoiceNumber: string, course: string, language: string, salesCrm: string, academy: Location): CourseFee | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const f = raw as Record<string, unknown>;
   const fee = minor(f.feeMinor), paid = minor(f.paidMinor), balance = minor(f.balanceMinor);
@@ -91,33 +133,64 @@ function courseFee(raw: unknown, invoiceId: string, invoiceNumber: string, cours
   }
   const bonus = f.bonus && typeof f.bonus === "object" ? (f.bonus as Record<string, unknown>) : null;
   const receipt = f.receipt && typeof f.receipt === "object" ? (f.receipt as Record<string, unknown>) : null;
-  const receiptUrl = text(receipt?.url, 2048);
+  const payments = declaredPaymentsOf(f.declaredPayments);
+  // The close's receipt — or, from a finance that sends one per payment, the first payment's.
+  const receiptUrl = text(receipt?.url, 2048) || payments.find((p) => p.receipt_url)?.receipt_url || "";
+  const receiptName = text(receipt?.name, 200) || payments.find((p) => p.receipt_url)?.receipt_name || "";
   return {
     invoice_id: invoiceId,
     invoice_number: invoiceNumber,
     course,
     language,
     sales_crm: salesCrm,
+    academy,
     currency,
     fee_minor: fee,
     paid_minor: paid,
     balance_minor: balance,
     bonus_given: bonus ? bonus.given === true : null,
     bonus_minor: bonus?.given === true ? minor(bonus.amountMinor) ?? 0 : 0,
+    ...(/^[A-Z]{3}$/.test(text(bonus?.currency, 3).toUpperCase())
+      ? { bonus_currency: text(bonus?.currency, 3).toUpperCase() }
+      // A sales CRM's bonus that came with no currency was meant in US dollars (the user, 2026-10-12).
+      : bonus && salesCrmOf(salesCrm) ? { bonus_currency: CRM_BONUS_CURRENCY } : {}),
     // Only a link a browser can open — anything else would be a dead or hostile one.
     receipt_url: /^https?:\/\//i.test(receiptUrl) ? receiptUrl : "",
-    receipt_name: text(receipt?.name, 200),
+    receipt_name: receiptName,
+    ...(minor(f.declaredPaidMinor) !== null ? { collected_minor: minor(f.declaredPaidMinor)! } : {}),
+    ...(text(f.declaredPaymentMethod, 60) ? { collected_method: text(f.declaredPaymentMethod, 60) } : {}),
+    ...(minor(f.recordedPaidMinor) !== null ? { recorded_minor: minor(f.recordedPaidMinor)! } : {}),
+    ...(payments.length ? { declared_payments: payments } : {}),
     recorded_at: new Date().toISOString(),
   };
 }
 
-/** Adds the course's fees to a student already here, once per invoice: a retry finds it there. */
+/**
+ * Adds the course's fees to a student already here, once per invoice: a retry finds it there. Sent again: only what
+ * this summary adds that the entry lacks — what the counsellor collected and each declared payment's receipt (the user,
+ * 2026-10-12). Never the fee, paid or balance: finance's fee updates keep those current (finance/feeUpdates.ts), and
+ * this summary is as it was at approval.
+ */
 async function recordCourseFee(student: { _id: unknown }, fee: CourseFee | null): Promise<void> {
   if (!fee) return;
-  await col("students").updateOne(
+  const pushed = await col("students").updateOne(
     { _id: student._id as never, "course_fees.invoice_id": { $ne: fee.invoice_id } },
     { $push: { course_fees: fee } } as never,
   );
+  if (pushed.modifiedCount) return;
+  const set: Record<string, unknown> = {
+    ...(fee.collected_minor !== undefined ? { "course_fees.$[f].collected_minor": fee.collected_minor } : {}),
+    ...(fee.collected_method ? { "course_fees.$[f].collected_method": fee.collected_method } : {}),
+    ...(fee.declared_payments?.length ? { "course_fees.$[f].declared_payments": fee.declared_payments } : {}),
+  };
+  if (Object.keys(set).length) {
+    await col("students").updateOne({ _id: student._id as never }, { $set: set } as never, { arrayFilters: [{ "f.invoice_id": fee.invoice_id }] } as never);
+  }
+  // Finance's receipt as it is now: where there was none, or a different one (replaced in finance — 2026-10-30).
+  if (fee.receipt_url) {
+    await col("students").updateOne({ _id: student._id as never }, { $set: { "course_fees.$[f].receipt_url": fee.receipt_url, "course_fees.$[f].receipt_name": fee.receipt_name } } as never,
+      { arrayFilters: [{ "f.invoice_id": fee.invoice_id, "f.receipt_url": { $ne: fee.receipt_url } }] } as never);
+  }
 }
 
 /** The language of their latest close, on a student already here — in their history when it changes. */
@@ -147,6 +220,22 @@ async function recordSalesCrm(student: { _id: unknown; sales_crm?: unknown }, sa
 async function recordClosedBy(student: { _id: unknown }, closer: ClosedBy | null): Promise<void> {
   if (!closer) return;
   await col("students").updateOne({ _id: student._id as never, "closed_by.email": { $ne: closer.email } }, { $push: { closed_by: closer } as never });
+}
+
+/**
+ * A DUBAI-STUD close for a student already here (2026-11-20): `dubai_student` set, once, said in their history. Their
+ * team is left as it is — only the backfill (scripts/dubai-students.ts) moves anybody.
+ */
+async function recordDubaiStudent(student: { _id: unknown; dubai_student?: unknown }, invoiceNumber: string): Promise<void> {
+  if (student.dubai_student === true) return;
+  const now = new Date().toISOString();
+  const res = await col("students").updateOne({ _id: student._id as never, dubai_student: { $ne: true } }, { $set: { dubai_student: true, updated_date: now } });
+  if (!res.modifiedCount) return;
+  await recordHistory([{
+    student_id: String(student._id), at: now, type: "details_changed",
+    text: `DUBAI-STUD — a sales close for the Bangalore academy${invoiceNumber ? ` (invoice ${invoiceNumber})` : ""}: served by Dubai, the money in Bangalore's books`,
+    by_id: null, by_name: "Delta finance", from: { dubai_student: false }, to: { dubai_student: true }, via: "finance",
+  }]);
 }
 
 const TEST_EMAIL = /@deltatest\.dev$/i;
@@ -207,33 +296,48 @@ export async function handleFinanceStudents(req: Request): Promise<Response> {
   const language = languageOf(body.language);
   const salesCrm = salesCrmOf(body.crm);
   const closer = closedByEntry(body.closedBy);
+  // Dubai or Bangalore — the academy picked at the close, or (an older finance) the CRM's.
+  const academy = studentLocationOf({ salesCrm: body.crm, academy: body.academy });
+  // A DUBAI-STUD (2026-11-20): sold for the Bangalore academy, served by Dubai. Only ever for a Bangalore sale.
+  const dubaiStudent = body.dubaiStudent === true && academy === "bangalore";
+  const location: Location = dubaiStudent ? "dubai" : academy;
 
-  const fee = courseFee(body.feeSummary, invoiceId, invoiceNumber, course, language, salesCrm);
+  // The fees keep the academy it was sold for — Bangalore's rupees for a DUBAI-STUD too.
+  const fee = courseFee(body.feeSummary, invoiceId, invoiceNumber, course, language, salesCrm, academy);
 
   // The same invoice again — finance retrying, or asked twice. One student.
-  const already = await col("students").findOne({ finance_invoice_id: invoiceId });
+  // …or on a record another was merged into (students/merge.ts, other_finance_invoice_ids).
+  const already = await col("students").findOne({ $or: [{ finance_invoice_id: invoiceId }, { other_finance_invoice_ids: invoiceId }] });
   if (already) {
     // Not the language: this close's was set when it first came, and a later close may have set another since.
     await recordCourseFee(already, fee);
     await recordClosedBy(already, closer);
+    if (dubaiStudent) await recordDubaiStudent(already, invoiceNumber);
     return ok(answer(already, false, "invoice", "This invoice's student is already here"));
   }
 
   const existing = await studentWithEmail(email);
   if (existing) {
+    // Not moved: their team is theirs, whichever academy this course is from.
+    if (locationOf((existing as any).location) !== location) {
+      console.warn("[finance students] a close for the other academy — the student already here stays where they are", { invoiceId, academy: location });
+    }
     await recordCourseFee(existing, fee);
     await recordCloseLanguage(existing, language, invoiceNumber);
     await recordSalesCrm(existing, salesCrm);
     await recordClosedBy(existing, closer);
+    // Not moved for it either; their money for it is in the Bangalore books all the same.
+    if (dubaiStudent) await recordDubaiStudent(existing, invoiceNumber);
     return ok(answer(existing, false, "email", `${email} is already a student here — left as they are${fee ? ", with this course's fees added" : ""}`));
   }
 
   const created = await createStudent({
+    location,
     name,
     email,
     phone: text(body.phone, 40),
     country: text(body.country, 80),
-    notes: `From Delta LMS — ${course || "a course"}${invoiceNumber ? `, invoice ${invoiceNumber}` : ""}`,
+    notes: `From Delta LMS — ${course || "a course"}${invoiceNumber ? `, invoice ${invoiceNumber}` : ""}${madeUpEmail(email) ? `\n\n${madeUpNote(email)}` : ""}`,
     trace: {
       source: "delta_lms",
       finance_invoice_id: invoiceId,
@@ -247,8 +351,9 @@ export async function handleFinanceStudents(req: Request): Promise<Response> {
       course_fees: fee ? [fee] : [],
       // With an LMS account: enrolled from the start (the hourly LMS check confirms it).
       ...(text(body.lmsUserId, 64) ? lmsEnrolledFields() : {}),
+      ...(dubaiStudent ? { dubai_student: true } : {}),
     },
-    arrived: `Arrived from ${salesCrm === "draw" ? "" : "the "}${salesCrmName(salesCrm)}, via finance — ${course || "a course"}${invoiceNumber ? `, invoice ${invoiceNumber}` : ""}`,
+    arrived: `Arrived from ${salesCrm === "draw" ? "" : "the "}${salesCrmName(salesCrm)}${academy === "bangalore" && salesCrm !== "banglore" ? " for the Bangalore academy" : ""}${dubaiStudent ? " (DUBAI-STUD: served by a Dubai team, the money in Bangalore's books)" : ""}, via finance — ${course || "a course"}${invoiceNumber ? `, invoice ${invoiceNumber}` : ""}${madeUpEmail(email) ? `. ${madeUpNote(email)}` : ""}`,
     createdBy: "delta-finance",
     createdByName: "Delta LMS (via finance)",
     unique: { field: "finance_invoice_id", value: invoiceId, existing: "invoice", detail: "This invoice's student is already here" },

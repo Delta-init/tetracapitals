@@ -19,7 +19,9 @@ import {
 import { base44 } from '@/api/base44Client';
 import SearchableSelect from '@/components/common/SearchableSelect';
 
-export default function PersonnelForm({ user, onSubmit, onClose, allUsers }) {
+// `limited` (a CS Manager editing a CS, 2026-10-13): the name, 3CX extension, Up Head and No new students only — the
+// server takes nothing else from them.
+export default function PersonnelForm({ user, onSubmit, onClose, allUsers, limited = false, canEditEmail = false }) {
   const isCreate = !user;
   const [formData, setFormData] = useState({
     full_name: '',
@@ -34,6 +36,9 @@ export default function PersonnelForm({ user, onSubmit, onClose, allUsers }) {
     commission_plan_id: '',  // commission plan applied when this staff submits
     extension: '',           // their 3CX extension — links their calls to them
     extension_source: '',    // "manual" once typed here: the 3CX sync then leaves it alone
+    no_auto_assign: false,   // CS left out of the turns new students go by (backend students/teams.ts)
+    // A broker admin's location (2026-10-15): they decide that location's bonuses only (backend finance/bonusLocation.ts).
+    team_location: 'dubai',
     password: '',
   });
   const [showPassword, setShowPassword] = useState(false);
@@ -66,6 +71,8 @@ export default function PersonnelForm({ user, onSubmit, onClose, allUsers }) {
         commission_plan_id: user.commission_plan_id || '',
         extension: user.extension || '',
         extension_source: user.extension_source || '',
+        no_auto_assign: user.no_auto_assign === true,
+        team_location: /bangal|banglo|bengal/i.test(String(user.team_location ?? '')) ? 'bangalore' : 'dubai',
       });
     }
   }, [user]);
@@ -83,15 +90,18 @@ export default function PersonnelForm({ user, onSubmit, onClose, allUsers }) {
         return;
       }
     }
+    // The location is a broker admin's own; anyone else's is their team's (Teams page) — never sent from here.
+    const { team_location, ...others } = formData;
+    const data = ['broker_admin', 'broker_mt5_desk'].includes(formData.app_role) ? formData : others;
     if (isCreate) {
       if (!formData.password || formData.password.length < 8) {
         alert('Initial password is required and must be at least 8 characters.');
         return;
       }
-      onSubmit(formData);
+      onSubmit(data);
     } else {
       // Editing — don't send the password field at all.
-      const { password, ...rest } = formData;
+      const { password, ...rest } = data;
       onSubmit(rest);
     }
   };
@@ -106,7 +116,7 @@ export default function PersonnelForm({ user, onSubmit, onClose, allUsers }) {
 
   const slugify = (s) => (s || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
   const BUILTIN_ROLES = [
-    ['super_admin', 'Super Admin'], ['admin', 'Admin'], ['broker_admin', 'Broker Admin'],
+    ['super_admin', 'Super Admin'], ['admin', 'Admin'], ['broker_admin', 'Broker Admin'], ['broker_mt5_desk', 'Broker Admin + MT5 Desk'],
     ['academic_head', 'Academic Head'], ['academic_admin', 'Academic Admin'], ['admin_supervisor', 'Admin Supervisor'],
     ['chief_mentor', 'Chief Mentor'], ['senior_mentor', 'Senior Mentor'], ['junior_mentor', 'Junior Mentor'], ['subjunior_mentor', 'Sub Junior Mentor'],
     ['finance_admin', 'Finance Admin'], ['assistance', 'Assistance'], ['draw_admin', 'Draw Admin'],
@@ -169,9 +179,13 @@ export default function PersonnelForm({ user, onSubmit, onClose, allUsers }) {
               value={formData.email}
               onChange={(e) => setFormData({ ...formData, email: e.target.value })}
               required
-              disabled={!!user}
+              disabled={!!user && !canEditEmail}
             />
-            {user && <p className="text-xs text-gray-500 mt-1">Email cannot be changed</p>}
+            {/* A Super Admin, Admin or CS Manager (CS accounts) changes a login's email (2026-12-10); their id — students, commission — stays. */}
+            {user && !canEditEmail && <p className="text-xs text-gray-500 mt-1">Only a Super Admin, Admin or CS Manager changes the email</p>}
+            {user && canEditEmail && formData.email.trim().toLowerCase() !== String(user.email || '').trim().toLowerCase() && (
+              <p className="text-xs text-amber-600 mt-1">They sign in with the new email from now on. Change it in Root, HRMS and the LMS too — they find this person by email.</p>
+            )}
           </div>
 
           <div>
@@ -215,7 +229,7 @@ export default function PersonnelForm({ user, onSubmit, onClose, allUsers }) {
             </div>
           )}
 
-          <div>
+          {!limited && <div>
             <Label htmlFor="app_role">Role *</Label>
             <Select
               value={formData.app_role}
@@ -230,9 +244,9 @@ export default function PersonnelForm({ user, onSubmit, onClose, allUsers }) {
                 ))}
               </SelectContent>
             </Select>
-          </div>
+          </div>}
 
-          {formData.app_role === 'assistance' && (
+          {!limited && formData.app_role === 'assistance' && (
             <div>
               <Label htmlFor="assigned_mentor">Assigned Mentor *</Label>
               <Select
@@ -269,12 +283,14 @@ export default function PersonnelForm({ user, onSubmit, onClose, allUsers }) {
               noneLabel="(no head — top of chain)"
               options={(allUsers || [])
                 .filter(u => u.id !== user?.id)
+                // A CS Manager puts a CS under a team's leader.
+                .filter(u => !limited || ['chief_mentor', 'cs_manager', 'senior_mentor'].includes(u.app_role))
                 .map(u => ({ value: u.id, label: `${u.full_name} — ${u.email}` }))}
             />
             <p className="text-xs text-gray-500 mt-1">The person directly above this user. Set B here in A's profile → A is under B.</p>
           </div>
 
-          <div>
+          {!limited && <div>
             <Label htmlFor="commission_plan">Commission Plan</Label>
             <SearchableSelect
               key={`plan-select-${commissionPlans.length}`}
@@ -286,7 +302,28 @@ export default function PersonnelForm({ user, onSubmit, onClose, allUsers }) {
               options={commissionPlans.map(p => ({ value: p.id, label: p.name }))}
             />
             <p className="text-xs text-gray-500 mt-1">Applied when this staff submits a transaction — pays each level up the chain per the plan.</p>
-          </div>
+          </div>}
+
+          {!limited && ['broker_admin', 'broker_mt5_desk'].includes(formData.app_role) && (
+            <div>
+              <Label htmlFor="team_location">Location</Label>
+              <Select value={formData.team_location} onValueChange={(v) => setFormData({ ...formData, team_location: v })}>
+                <SelectTrigger id="team_location"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="dubai">Dubai</SelectItem>
+                  <SelectItem value="bangalore">Bangalore</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="mt-1 text-xs text-gray-500">They are told of, and approve, this location's team bonuses only. A Super Admin approves any.</p>
+            </div>
+          )}
+
+          {formData.app_role === 'cs' && (
+            <label className="flex items-start gap-2 text-sm">
+              <input type="checkbox" className="mt-1" checked={formData.no_auto_assign} onChange={(e) => setFormData({ ...formData, no_auto_assign: e.target.checked })} />
+              <span>No new students<span className="block text-xs text-gray-500">Left out when new students from sales are shared out in turn. Their own students stay with them.</span></span>
+            </label>
+          )}
 
           <div className="flex justify-end gap-3 pt-4">
             <Button type="button" variant="outline" onClick={onClose}>

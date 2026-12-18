@@ -22,7 +22,13 @@ export const BUILTIN_MENTOR_ROLES = [
 ];
 
 // Every role name the codebase historically knew about.
-export const BUILTIN_ROLES = [...BUILTIN_ADMIN_ROLES, ...BUILTIN_MENTOR_ROLES, 'draw_admin'];
+export const BUILTIN_ROLES = [...BUILTIN_ADMIN_ROLES, ...BUILTIN_MENTOR_ROLES, 'draw_admin', 'broker_mt5_desk'];
+
+// Broker Admin + MT5 Desk (2026-12-16): signs in as a broker admin (the API sends app_role 'broker_admin') and keeps
+// the stored role on `role_key` — the pages it sees and the MT5 Desk side go by that (backend lib/roles.ts).
+export const BROKER_MT5_DESK = 'broker_mt5_desk';
+/** The role whose pages a person sees: the stored one when it acts as another. */
+export const pageRoleOf = (user) => user?.role_key || user?.app_role;
 
 // Display names for the built-in roles, in the order Role Management lists them.
 export const BUILTIN_ROLE_NAMES = {
@@ -39,6 +45,7 @@ export const BUILTIN_ROLE_NAMES = {
   subjunior_mentor: 'Sub Junior Mentor',
   assistance: 'Assistance',
   draw_admin: 'Draw Admin',
+  broker_mt5_desk: 'Broker Admin + MT5 Desk',
 };
 
 export const isBuiltinRole = (role) => BUILTIN_ROLES.includes(role);
@@ -69,8 +76,11 @@ export const SCOPE_LABELS = { own: 'Own students', downline: 'Team students', al
 
 export const DEFAULT_SCOPES = {
   chief_mentor: 'downline',
-  senior_mentor: 'own',
-  junior_mentor: 'own',
+  // Their whole team, as the server has had it since 2026-10-20 (lib/scope.ts TEAM_WIDE_MENTORS) — 'own' here hid the
+  // Team Students tab from them (2026-11-07).
+  senior_mentor: 'downline',
+  junior_mentor: 'downline',
+  subjunior_mentor: 'downline',
 };
 
 /**
@@ -93,7 +103,36 @@ export const getScope = (user) => {
 export const readsClosedOnly = (user) => !!user && isCustomRole(user.app_role) && user.data_scope === 'closed';
 
 /** Ids of `userId` and everyone below them in the Up Head tree. */
+/** Mentors whose team is everyone on it (backend lib/scope TEAM_WIDE_MENTORS, 2026-10-20). */
+export const TEAM_WIDE_MENTORS = ['senior_mentor', 'junior_mentor', 'subjunior_mentor'];
+
+/** Mentors who read every Forex student — every student in the portal — under All Students, and open any student's
+ *  page (the user, 2026-11-10: "every forex student can see by the mentors"). Outside their own and their team's it is
+ *  view only (backend lib/scope FOREX_READERS). */
+export const FOREX_READERS = ['chief_mentor', 'senior_mentor', 'junior_mentor', 'subjunior_mentor'];
+/** Who a view-only page acts as: a role that changes nothing — no admin, no Chief, no CS Manager — so every control
+ *  keyed on the role shows what is there and offers no change. */
+export const viewOnlyActor = (user) => (user ? { ...user, app_role: 'view_only' } : user);
+
 export const downlineIds = (userId, users = []) => {
+  // A senior / junior / sub-junior mentor: their whole team, as the Teams page groups it.
+  const me = users.find(u => u.id === userId);
+  if (me && TEAM_WIDE_MENTORS.includes(me.app_role)) {
+    const byId = {};
+    for (const u of users) byId[u.id] = u;
+    const rootOf = (u) => {
+      let cur = u; const seen = new Set();
+      while (cur && cur.app_role !== 'chief_mentor' && cur.up_head_id && !seen.has(cur.id)) {
+        seen.add(cur.id);
+        const up = byId[cur.up_head_id];
+        if (!up || !isMentorRole(up.app_role)) break;
+        cur = up;
+      }
+      return cur?.id;
+    };
+    const root = rootOf(me);
+    return new Set([userId, ...users.filter(u => isMentorRole(u.app_role) && rootOf(u) === root).map(u => u.id)]);
+  }
   const childrenOf = {};
   for (const u of users) {
     if (u.up_head_id) (childrenOf[u.up_head_id] = childrenOf[u.up_head_id] || []).push(u.id);

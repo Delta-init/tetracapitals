@@ -1,4 +1,6 @@
+import Usd from '@/components/common/Usd';
 import React, { useState, useEffect } from 'react';
+import { LOCATIONS, locationByUser } from '@/components/utils/teams';
 import { PageTitle } from '@/components/common/PageHeader';
 import { Paged, TablePagination } from '@/components/common/TablePagination';
 import { base44 } from "@/api/base44Client";
@@ -23,10 +25,18 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { toast } from "sonner";
 import { format } from "date-fns";
 import { logAction } from "../components/utils/AuditLogger";
+import LedgerBreakdown, { LedgerList } from "@/components/reports/LedgerBreakdown";
+
+/** A number that opens what is behind it (2026-10-27). */
+const Opens = ({ onClick, children }) => (
+  <button type="button" onClick={onClick} title="See what's behind this number"
+    className="cursor-pointer rounded text-left underline decoration-dotted decoration-1 underline-offset-4 hover:bg-cyan-50 hover:decoration-solid">{children}</button>
+);
 
 export default function CommissionReports() {
   const [currentUser, setCurrentUser] = useState(null);
   const [filterMentor, setFilterMentor] = useState('all');
+  const [filterLocation, setFilterLocation] = useState('all');   // Dubai / Bangalore — by the mentor's team (2026-10-10)
   const [filterQuarter, setFilterQuarter] = useState('all');
   const [filterYear, setFilterYear] = useState('all');
   const [filterStatus, setFilterStatus] = useState('all');
@@ -34,6 +44,8 @@ export default function CommissionReports() {
   const [selectedLedger, setSelectedLedger] = useState(null);
   const [showApprovalDialog, setShowApprovalDialog] = useState(false);
   const [showHistoryDialog, setShowHistoryDialog] = useState(false);
+  const [openedLedger, setOpenedLedger] = useState(null);   // { ledgerId, field }
+  const [openedList, setOpenedList] = useState(null);       // { title, field, ledgers }
 
   const queryClient = useQueryClient();
 
@@ -142,6 +154,10 @@ export default function CommissionReports() {
   if (filterMentor !== 'all') {
     filteredLedgers = filteredLedgers.filter(l => l.mentor_id === filterMentor);
   }
+  if (filterLocation !== 'all') {
+    const locOf = locationByUser(users);
+    filteredLedgers = filteredLedgers.filter(l => locOf[l.mentor_id] === filterLocation);
+  }
   if (filterQuarter !== 'all') {
     filteredLedgers = filteredLedgers.filter(l => l.quarter_number === parseInt(filterQuarter));
   }
@@ -159,7 +175,7 @@ export default function CommissionReports() {
   }
 
   // The table shows 25 to a page — back to page 1 whenever the search or a filter changes.
-  const pageResetKey = [searchTerm, filterMentor, filterYear, filterQuarter, filterStatus].join('|');
+  const pageResetKey = [searchTerm, filterMentor, filterLocation, filterYear, filterQuarter, filterStatus].join('|');
 
   // Get unique values for filters
   const mentorsWithLedgers = [...new Set(ledgers.map(l => l.mentor_id))]
@@ -243,19 +259,19 @@ export default function CommissionReports() {
           <Card className="border-none bg-gradient-to-br from-blue-100 to-indigo-100 shadow-lg">
             <CardContent className="p-5">
               <p className="text-sm font-semibold uppercase tracking-wider text-gray-700">Total Gross Commission</p>
-              <p className="text-3xl font-bold text-blue-700 mt-1">${totalGrossCommission.toFixed(2)}</p>
+              <p className="text-3xl font-bold text-blue-700 mt-1"><Opens onClick={() => setOpenedList({ title: 'Total gross commission', field: 'gross_commission_usd', ledgers: filteredLedgers })}><Usd v={totalGrossCommission} /></Opens></p>
             </CardContent>
           </Card>
           <Card className="border-none bg-gradient-to-br from-emerald-100 to-teal-100 shadow-lg">
             <CardContent className="p-5">
               <p className="text-sm font-semibold uppercase tracking-wider text-gray-700">Total Released</p>
-              <p className="text-3xl font-bold text-emerald-700 mt-1">${totalReleased.toFixed(2)}</p>
+              <p className="text-3xl font-bold text-emerald-700 mt-1"><Opens onClick={() => setOpenedList({ title: 'Total released', field: 'commission_release_usd', ledgers: filteredLedgers.filter(l => l.overall_status === 'released') })}><Usd v={totalReleased} /></Opens></p>
             </CardContent>
           </Card>
           <Card className="border-none bg-gradient-to-br from-amber-100 to-orange-100 shadow-lg">
             <CardContent className="p-5">
               <p className="text-sm font-semibold uppercase tracking-wider text-gray-700">Pending Release</p>
-              <p className="text-3xl font-bold text-amber-700 mt-1">${totalPending.toFixed(2)}</p>
+              <p className="text-3xl font-bold text-amber-700 mt-1"><Opens onClick={() => setOpenedList({ title: 'Pending release', field: 'commission_release_usd', ledgers: filteredLedgers.filter(l => l.overall_status !== 'released' && l.overall_status !== 'rejected') })}><Usd v={totalPending} /></Opens></p>
             </CardContent>
           </Card>
         </div>
@@ -263,7 +279,7 @@ export default function CommissionReports() {
         {/* Filters */}
         <Card className="border-gray-200">
           <CardContent className="p-4">
-            <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-6 gap-4">
               <div className="relative">
                 <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-400" />
                 <Input
@@ -273,6 +289,16 @@ export default function CommissionReports() {
                   className="pl-10"
                 />
               </div>
+
+              <Select value={filterLocation} onValueChange={setFilterLocation}>
+                <SelectTrigger>
+                  <SelectValue placeholder="All locations" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All locations</SelectItem>
+                  {LOCATIONS.map(l => <SelectItem key={l.value} value={l.value}>{l.label}</SelectItem>)}
+                </SelectContent>
+              </Select>
 
               <Select value={filterMentor} onValueChange={setFilterMentor}>
                 <SelectTrigger>
@@ -371,16 +397,16 @@ export default function CommissionReports() {
                         <TableRow key={ledger.id} className="hover:bg-gray-50 transition-colors">
                           <TableCell className="font-medium">{ledger.mentor_name}</TableCell>
                           <TableCell className="font-semibold text-blue-600">{ledger.quarter}</TableCell>
-                          <TableCell className="font-semibold">${ledger.net_deposit_usd?.toFixed(2)}</TableCell>
-                          <TableCell className="font-semibold">${ledger.gross_commission_usd?.toFixed(2)}</TableCell>
+                          <TableCell className="font-semibold"><Opens onClick={() => setOpenedLedger({ ledgerId: ledger.id, field: 'net' })}><Usd v={ledger.net_deposit_usd} /></Opens></TableCell>
+                          <TableCell className="font-semibold"><Opens onClick={() => setOpenedLedger({ ledgerId: ledger.id, field: 'gross' })}><Usd v={ledger.gross_commission_usd} /></Opens></TableCell>
                           <TableCell className="font-semibold text-emerald-600">
-                            ${ledger.commission_release_usd?.toFixed(2)}
+                            <Opens onClick={() => setOpenedLedger({ ledgerId: ledger.id, field: 'release' })}><Usd v={ledger.commission_release_usd} /></Opens>
                           </TableCell>
                           <TableCell className="font-semibold text-amber-600">
-                            ${ledger.commission_buffer_usd?.toFixed(2)}
+                            <Opens onClick={() => setOpenedLedger({ ledgerId: ledger.id, field: 'buffer' })}><Usd v={ledger.commission_buffer_usd} /></Opens>
                           </TableCell>
-                          <TableCell>${ledger.buffer_carried_in_usd?.toFixed(2)}</TableCell>
-                          <TableCell>${ledger.buffer_carried_out_usd?.toFixed(2)}</TableCell>
+                          <TableCell><Opens onClick={() => setOpenedLedger({ ledgerId: ledger.id, field: 'buffer_in' })}><Usd v={ledger.buffer_carried_in_usd} /></Opens></TableCell>
+                          <TableCell><Opens onClick={() => setOpenedLedger({ ledgerId: ledger.id, field: 'buffer_out' })}><Usd v={ledger.buffer_carried_out_usd} /></Opens></TableCell>
                           <TableCell>
                             <Badge variant="outline" className={statusBadge.color}>
                               {statusBadge.label}
@@ -453,6 +479,10 @@ export default function CommissionReports() {
             {selectedLedger && <ApprovalHistory ledger={selectedLedger} />}
           </DialogContent>
         </Dialog>
+
+        <LedgerBreakdown open={openedLedger} onClose={() => setOpenedLedger(null)} />
+        <LedgerList open={openedList} onClose={() => setOpenedList(null)}
+          onOpenLedger={(l) => { setOpenedList(null); setOpenedLedger({ ledgerId: l.id, field: 'release' }); }} />
       </div>
     </div>
   );

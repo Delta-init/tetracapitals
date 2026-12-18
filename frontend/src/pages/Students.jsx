@@ -1,12 +1,22 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { enrolmentOf, ENROLMENT, EnrolledSwitch } from '@/components/students/enrolment';
+import { PRIORITY, PRIORITY_KEYS, priorityOf, PriorityPicker, priorityRowClass } from '@/components/students/priority';
+import { LanguagePicker } from '@/components/students/languagePicker';
+import { LANGUAGES } from '@/components/students/languages';
 import { OnboardedSwitch } from '@/components/students/onboarding';
+import { BonusPendingBadge, bonusPendingText } from '@/components/students/bonusPending';
+import { BirthdayTag, birthdayText } from '@/components/students/Birthday';
+import { StudentCategoryTags, STUDENT_CATEGORIES } from '@/components/students/StudentCategories';
+import { STAGES as FOLLOWUP_STAGES } from '@/components/followups/followupUi';
+import { MeetingStageBadge, STAGE_LABEL } from '@/components/meetings/meetingStage';
 import { isStudentOf } from '@/components/students/common';
 import { StudentTagChips, tagNamesOf, useStudentTagCatalog } from '@/components/students/tags';
 import PageHeader from '@/components/common/PageHeader';
 import { Link, useNavigate } from 'react-router-dom';
-import { courseLabel, studentCourses, studentBalance, balanceText } from '@/components/utils/studentProducts';
-import { TablePagination, DEFAULT_PAGE_SIZE } from '@/components/common/TablePagination';
+import { courseLabel, studentCourses, studentBalance, balanceText, courseBalanceText } from '@/components/utils/studentProducts';
+import { TablePagination, useUrlPage } from '@/components/common/TablePagination';
+import { useUrlState } from '@/components/utils/urlState';
+import { ActiveChips, ColumnHead, DateFilter, FiltersButton, FiltersPanel, QuickViews, SavedViews, SortHead, SortMenu, TouchTag, isOn, listOf, presetRange } from '@/components/students/StudentFilterBar';
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -17,18 +27,19 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import StudentForm from "../components/students/StudentForm";
 import { EditDetailsButton } from '@/components/students/EditDetails';
+import StudentRowExtras from '@/components/students/StudentRowExtras';
 import StudentRequestForm from "../components/students/StudentRequestForm";
 import BulkImportStudentsDialog from "../components/students/BulkImportStudentsDialog";
-import { isMentorRole as isMentorTier, getScope, readsClosedOnly } from "@/components/utils/roles";
+import { isMentorRole as isMentorTier, getScope, readsClosedOnly, FOREX_READERS, viewOnlyActor } from "@/components/utils/roles";
 
-import { Plus, Search, Eye, Users, UserCheck, Upload, Download, Filter, ArrowUp, Share2, Trash2, ArrowRightLeft, Sparkles, RefreshCw, Loader2 } from "lucide-react";
+import { Plus, Search, Eye, Users, UserCheck, Upload, Download, ArrowUp, Trash2, ArrowRightLeft, RefreshCw, Loader2, ChevronDown, FileSpreadsheet, FileText } from "lucide-react";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { downloadExcel } from "@/components/utils/excelExport";
 import TransferStudentsDialog from "../components/students/TransferStudentsDialog";
 import { CallButton } from "@/components/followups/CallFlow";
-import { listTeams } from "@/components/utils/teams";
+import { listTeams, LOCATIONS, locationLabel, studentLocationOf, userLocationIn, teamLocationOf, isAllTeamsCsManager } from "@/components/utils/teams";
+import { BangaloreBadge, DubaiStudBadge } from "@/components/common/LocationFilter";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Calendar } from "@/components/ui/calendar";
 import { Card, CardContent } from "@/components/ui/card";
 import { 
   canSubmitStudentRequest, 
@@ -75,40 +86,112 @@ function ClassesCell({ student }) {
   );
 }
 
+// The students export — Excel or CSV, these columns (Excel keeps the class counts as numbers and the date as a date).
+const EXPORT_COLUMNS = [
+  { header: 'Student Code', value: s => s.student_code },
+  { header: 'Full Name', value: s => s.full_name },
+  { header: 'Email', value: s => s.email },
+  { header: 'Phone', value: s => s.phone },
+  { header: 'Country', value: s => s.country },
+  { header: 'User ID', value: s => s.user_id },
+  { header: 'CS', value: s => s.primary_mentor_name },
+  { header: 'Senior Mentor', value: s => s.senior_mentor_name },
+  { header: 'Team', value: s => s.team_name },
+  { header: 'Location', value: s => locationLabel(studentLocationOf(s)) },
+  { header: 'Course', value: s => courseLabel(s.lms_course) },
+  { header: 'Status', value: s => s.status },
+  { header: 'Enrolment', value: s => ENROLMENT[enrolmentOf(s)].label },
+  { header: 'Priority', value: s => PRIORITY[priorityOf(s)].label },
+  { header: 'Language', value: s => s.language },
+  { header: 'Birthday', value: s => birthdayText(s.birth_date) },
+  { header: 'Category', value: s => (s.categories || []).map(c => Object.fromEntries(STUDENT_CATEGORIES)[c] || c).join(', ') },
+  // A bonus not decided yet: its amount and where it waits (components/students/bonusPending.jsx).
+  { header: 'Bonus pending', width: 30, value: s => bonusPendingText(s.bonus_pending) },
+  { header: 'Classes Attended', type: 'number', value: s => s.lms_classes?.attended },
+  { header: 'Classes Booked', type: 'number', value: s => s.lms_classes?.booked },
+  { header: 'Classes Upcoming', type: 'number', value: s => s.lms_classes?.upcoming },
+  { header: 'Tags', value: s => tagNamesOf(s).join(', ') },
+  { header: 'Created Date', type: 'date', value: s => s.created_date },
+  { header: 'Notes', width: 40, value: s => s.notes },
+];
+
 /** What is still to pay, from Course fees: amber while owed, green when paid in full, a dash when nothing is known. */
 function BalanceCell({ student }) {
   const { known, owing } = studentBalance(student);
-  if (!known) return <span className="text-slate-300">—</span>;
-  return <span className={`whitespace-nowrap text-sm font-medium ${owing ? 'text-amber-700' : 'text-emerald-700'}`}>{balanceText(student)}</span>;
+  const courses = courseBalanceText(student);
+  if (!known && !courses) return <span className="text-slate-300">—</span>;
+  return (
+    <div className="space-y-0.5">
+      {known && <span className={`block whitespace-nowrap text-sm font-medium ${owing ? 'text-amber-700' : 'text-emerald-700'}`}>{balanceText(student)}</span>}
+      {courses && <span className="block whitespace-nowrap text-xs font-medium text-amber-700" title="Owed on courses recorded in Tetra">{courses}</span>}
+    </div>
+  );
 }
 
 export default function Students() {
   const [currentUser, setCurrentUser] = useState(null);
   const [showAddDialog, setShowAddDialog] = useState(false);
   const [showBulkImportDialog, setShowBulkImportDialog] = useState(false);
-  const [searchTerm, setSearchTerm] = useState('');
-  const [activeTab, setActiveTab] = useState('my');
-  const [filterMentor, setFilterMentor] = useState('all');
-  const [filterStatus, setFilterStatus] = useState('all');
-  const [filterEnrolment, setFilterEnrolment] = useState('all');
-  const [filterOnboarding, setFilterOnboarding] = useState('all');
-  const [filterClasses, setFilterClasses] = useState('all');
-  const [filterBalance, setFilterBalance] = useState('all');
-  const [filterTag, setFilterTag] = useState('all');
-  const [onlyNew, setOnlyNew] = useState(false);
-  const [filterLevel, setFilterLevel] = useState('all');
-  const [filterTeam, setFilterTeam] = useState('all');
-  const [filterCourse, setFilterCourse] = useState('all');
+  /* The tab, search and every filter live in the address (the user, 2026-10-10) — ?tab=all&q=ali&enrolment=open… —
+     so Back from a student, a refresh or a shared link lands on the same list. Each "all" is simply left out. */
+  const [searchTerm, setSearchTerm] = useUrlState('q', '');
+  const [tabParam, setActiveTab] = useUrlState('tab', '');
+  const [filterMentor, setFilterMentor] = useUrlState('cs');
+  const [filterStatus, setFilterStatus] = useUrlState('status');
+  const [filterEnrolment, setFilterEnrolment] = useUrlState('enrolment');
+  const [filterPriority, setFilterPriority] = useUrlState('priority');
+  // Category — Class Completion / Program Completion students (2026-10-25).
+  const [filterCategory, setFilterCategory] = useUrlState('category');
+  // Stage — where they stand after their latest meeting, the mentor's outcome (2026-10-27).
+  const [filterMeetingStage, setFilterMeetingStage] = useUrlState('stage');
+  // Client stage — their latest follow-up's (the CSE client stages, 2026-11-08).
+  const [filterClientStage, setFilterClientStage] = useUrlState('client_stage');
+  const [filterLanguage, setFilterLanguage] = useUrlState('language');
+  const [filterOnboarding, setFilterOnboarding] = useUrlState('onboarding');
+  const [filterClasses, setFilterClasses] = useUrlState('classes');
+  const [filterFollowup, setFilterFollowup] = useUrlState('followup');
+  const [filterBalance, setFilterBalance] = useUrlState('balance');
+  const [filterBonus, setFilterBonus] = useUrlState('bonus');   // Bonus pending — a bonus not decided yet (2026-10-10)
+  // Birthday — the date of birth from the LMS (2026-10-14): today, this week, this month or from–to.
+  const [filterBirthday, setFilterBirthday] = useUrlState('birthday');
+  const [bdayFrom, setBdayFrom] = useUrlState('bday_from', '');
+  const [bdayTo, setBdayTo] = useUrlState('bday_to', '');
+  const [filterTag, setFilterTag] = useUrlState('tag');
+  const [newParam, setNewParam] = useUrlState('new', '');
+  const onlyNew = newParam === '1';
+  const setOnlyNew = (v) => setNewParam((prev) => ((typeof v === 'function' ? v(prev === '1') : v) ? '1' : ''));
+  const [filterLevel, setFilterLevel] = useUrlState('level');
+  const [filterTeam, setFilterTeam] = useUrlState('team');
+  // Dubai / Bangalore — by their team (2026-10-10). The CS Manager over every team sees every student, starting on his own
+  // location (the user, 2026-10-14).
+  const [filterLocation, setFilterLocation] = useUrlState('location', isAllTeamsCsManager(currentUser) ? teamLocationOf(currentUser) : 'all');
+  const [filterCourse, setFilterCourse] = useUrlState('course');
   const navigate = useNavigate();
   const [showTransferDialog, setShowTransferDialog] = useState(false);
-  const [filterDateRange, setFilterDateRange] = useState('all');
-  const [customDateFrom, setCustomDateFrom] = useState(null);
-  const [customDateTo, setCustomDateTo] = useState(null);
+  const [filterDateRange, setFilterDateRange] = useUrlState('range');
+  // Which date the date filter is on (2026-12-07): added (as before), given to the CS, onboarded, last touched.
+  const [dateField, setDateField] = useUrlState('date_field', 'added');
+  // Since given to their CS (2026-12-07): nothing done — no call, WhatsApp, class or meeting — or something; and which are missing.
+  const [filterTouch, setFilterTouch] = useUrlState('touch');
+  // MT5 account (2026-12-09: "no MT5 students filter"): has one saved on the portal, or none.
+  const [filterMt5, setFilterMt5] = useUrlState('mt5');
+  const [filterMissing, setFilterMissing] = useUrlState('missing');
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  // The list's order (2026-12-07): newest added unless picked.
+  const [sortKey, setSortKey] = useUrlState('sort', 'added_desc');
+  // The custom dates as days (yyyy-mm-dd) in the address, Dates here.
+  const [fromParam, setFromParam] = useUrlState('from', '');
+  const [toParam, setToParam] = useUrlState('to', '');
+  const customDateFrom = useMemo(() => (fromParam ? new Date(`${fromParam}T00:00:00`) : null), [fromParam]);
+  const customDateTo = useMemo(() => (toParam ? new Date(`${toParam}T00:00:00`) : null), [toParam]);
+  const setCustomDateFrom = (d) => setFromParam(d ? format(d, 'yyyy-MM-dd') : '');
+  const setCustomDateTo = (d) => setToParam(d ? format(d, 'yyyy-MM-dd') : '');
   // Ticked rows, kept across pages: id → student.
   const [selected, setSelected] = useState({});
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
-  const [debouncedSearch, setDebouncedSearch] = useState('');
+  // The page and rows per page in the address too (?page=, ?limit=).
+  const { page, setPage, pageSize, setPageSize } = useUrlPage();
+  // Starts as the address's search, so a list opened (or come back to) mid-search is not reset when the debounce lands.
+  const [debouncedSearch, setDebouncedSearch] = useState(() => searchTerm.trim());
   const [showBulkUpgradeDialog, setShowBulkUpgradeDialog] = useState(false);
 
   const queryClient = useQueryClient();
@@ -118,10 +201,6 @@ export default function Students() {
       const realUser = await base44.auth.me();
       const user = getEffectiveUser(realUser);
       setCurrentUser(user);
-      // Set default tab based on user role
-      if (['super_admin', 'broker_admin', 'academic_head'].includes(user.app_role)) {
-        setActiveTab('all');
-      }
     };
     fetchUser();
   }, []);
@@ -134,36 +213,58 @@ export default function Students() {
   const salesOnly = !!currentUser && readsClosedOnly(currentUser);
   const isMentorUser = !!currentUser && isMentorTier(currentUser.app_role) && !salesOnly;
   const isAdminUser = !!currentUser && ['super_admin', 'broker_admin', 'academic_head'].includes(currentUser.app_role);
+  // The tab the address names, else the role's own first one: All for the admins, My Students for everybody else.
+  const activeTab = tabParam || (isAdminUser ? 'all' : 'my');
   const serverTab = !currentUser ? null : (isMentorUser || isAdminUser) ? activeTab : 'all';
   useEffect(() => {
     const t = setTimeout(() => setDebouncedSearch(searchTerm.trim()), 300);
     return () => clearTimeout(t);
   }, [searchTerm]);
   // "Last 7 / 30 days" counts back from when it was picked, so the request stays the same while it is on.
-  const dateRange = useMemo(() => {
-    const now = new Date();
-    if (filterDateRange === 'weekly') { const from = new Date(now); from.setDate(from.getDate() - 7); return { from, to: now }; }
-    if (filterDateRange === 'monthly') { const from = new Date(now); from.setMonth(from.getMonth() - 1); return { from, to: now }; }
-    if (filterDateRange === 'custom' && customDateFrom && customDateTo) return { from: customDateFrom, to: customDateTo };
-    return null;
-  }, [filterDateRange, customDateFrom, customDateTo]);
+  const dateRange = useMemo(() => presetRange(filterDateRange, customDateFrom, customDateTo), [filterDateRange, customDateFrom, customDateTo]);
+  // A filter that takes several values goes to the server as a list (2026-12-07); one value is a list of one.
+  const multi = (v) => listOf(v);
   const listFilters = useMemo(() => ({
-    search: debouncedSearch, onlyNew, tag: filterTag, enrolment: filterEnrolment, onboarding: filterOnboarding, classes: filterClasses, course: filterCourse, balance: filterBalance,
+    search: debouncedSearch, onlyNew, tag: multi(filterTag), enrolment: filterEnrolment, priority: multi(filterPriority), category: filterCategory, meetingStage: multi(filterMeetingStage), clientStage: filterClientStage, language: multi(filterLanguage), onboarding: filterOnboarding, classes: filterClasses, followup: filterFollowup,
+    course: multi(filterCourse), balance: filterBalance, bonus: filterBonus, dateField, touch: filterTouch, missing: multi(filterMissing), mt5: filterMt5,
+    birthday: filterBirthday, bday_from: bdayFrom, bday_to: bdayTo,
     from: dateRange ? new Date(dateRange.from).toISOString() : '', to: dateRange ? new Date(dateRange.to).toISOString() : '',
-    status: filterStatus, team: filterTeam, level: filterLevel, mentor: filterMentor,
-  }), [debouncedSearch, onlyNew, filterTag, filterEnrolment, filterOnboarding, filterClasses, filterCourse, filterBalance, dateRange, filterStatus, filterTeam, filterLevel, filterMentor]);
+    status: filterStatus, team: multi(filterTeam), level: filterLevel, mentor: multi(filterMentor), location: filterLocation,
+  }), [debouncedSearch, onlyNew, filterTag, filterEnrolment, filterPriority, filterCategory, filterMeetingStage, filterClientStage, filterLanguage, filterOnboarding, filterClasses, filterFollowup, filterCourse, filterBalance, filterBonus, dateField, filterTouch, filterMissing, filterMt5, filterBirthday, bdayFrom, bdayTo, dateRange, filterStatus, filterTeam, filterLevel, filterMentor, filterLocation]);
   const filtersKey = JSON.stringify(listFilters);
-  // A new tab, search or filter starts at page 1 with nothing ticked.
-  useEffect(() => { setPage(1); setSelected({}); }, [serverTab, filtersKey]);
-  useEffect(() => { setPage(1); }, [pageSize]);
+  // A new tab, search or filter starts at page 1 with nothing ticked — not the first time the list is known (the user
+  // loading, or the address's own page coming back), which would throw away the page the address asked for.
+  const listKey = `${serverTab}|${filtersKey}|${sortKey}`;
+  const lastListKey = useRef(null);
+  useEffect(() => {
+    const before = lastListKey.current;
+    if (!serverTab) return;
+    lastListKey.current = listKey;
+    if (before === null || before === listKey) return;
+    setPage(1);
+    setSelected({});
+  }, [listKey]);
 
   const { data: list, isLoading: listLoading, isFetching: listFetching } = useQuery({
-    queryKey: ['students', 'page', serverTab, page, pageSize, filtersKey],
-    queryFn: async () => (await base44.functions.invoke('listStudents', { tab: serverTab, page, pageSize, filters: listFilters })).data,
+    queryKey: ['students', 'page', serverTab, page, pageSize, filtersKey, sortKey],
+    queryFn: async () => (await base44.functions.invoke('listStudents', { tab: serverTab, page, pageSize, filters: listFilters, sort: sortKey })).data,
     enabled: !!serverTab,
     // Keep this tab's rows on screen while the next page loads (not another tab's).
     placeholderData: (prev, prevQuery) => (prevQuery?.queryKey?.[2] === serverTab ? prev : undefined),
   });
+  // How many students each value of the column filters has, under the other filters (2026-12-07). A server from before
+  // it simply gives none, and the filters work without counts.
+  const { data: facetData } = useQuery({
+    queryKey: ['students', 'facets', serverTab, filtersKey],
+    queryFn: async () => {
+      try { return (await base44.functions.invoke('getStudentFacets', { tab: serverTab, filters: listFilters, fields: ['mentor', 'team', 'language', 'priority', 'meetingStage', 'touch', 'missing', 'mt5'] })).data; }
+      catch { return null; }
+    },
+    enabled: !!serverTab,
+    staleTime: 60_000,
+    placeholderData: (prev) => prev,
+  });
+  const facets = facetData?.facets || {};
   const rows = list?.rows || [];
   const total = list?.total || 0;
   const counts = list?.counts || {};
@@ -184,6 +285,7 @@ export default function Students() {
     enabled: canCheckLms,
   });
   const [lmsChecking, setLmsChecking] = useState(false);
+  const [exporting, setExporting] = useState(false);   // the export being made: every matching student, then the file
   const checkLms = async () => {
     setLmsChecking(true);
     try {
@@ -204,7 +306,7 @@ export default function Students() {
 
   // Everyone matching the tab and filters (export, "select all") — up to 10,000.
   const fetchAllMatching = async () => {
-    const d = (await base44.functions.invoke('listStudents', { tab: serverTab, all: true, filters: listFilters })).data;
+    const d = (await base44.functions.invoke('listStudents', { tab: serverTab, all: true, filters: listFilters, sort: sortKey })).data;
     if (d?.truncated) toast.warning(`Only the first ${d.rows.length.toLocaleString()} of ${d.total.toLocaleString()} — narrow the filters`);
     return d?.rows || [];
   };
@@ -432,6 +534,12 @@ export default function Students() {
   const hasTeamView = getScope(currentUser) === 'downline';
   const isAssistance = currentUser.app_role === 'assistance';
   const isAdmin = ['super_admin', 'broker_admin', 'academic_head'].includes(currentUser.app_role);
+  // A CS Manager has every team's students under All Students too (2026-10-09) — to read.
+  // …and the Chief / Senior / Junior / Sub-junior Mentors every Forex student, view only (2026-11-10): the row's
+  // controls act as nobody (viewOnlyActor) — they work on their own and their team's from the other tabs.
+  const forexReader = FOREX_READERS.includes(currentUser.app_role) && !salesOnly;
+  const seesAllStudents = isAdmin || currentUser.app_role === 'cs_manager' || forexReader;
+  const allTabUser = forexReader ? viewOnlyActor(currentUser) : currentUser;
   const isSuperAdmin = currentUser.app_role === 'super_admin';
   const newForMe = counts.new_for_me || 0;
 
@@ -487,13 +595,81 @@ export default function Students() {
   };
   
   const canEdit = canEditStudent(currentUser.app_role);
+  // Ticking students to Transfer them: admins, and every CS Manager (the user, 2026-10-10 — the server checks).
+  const canTransfer = canEdit || currentUser.app_role === 'cs_manager';
   // Row click opens the student; clicks on buttons, links and checkboxes do their own thing.
   const openStudent = (e, id) => {
     if (e.target.closest('button, a, input, [role="checkbox"], [role="menuitem"]')) return;
     navigate(`${createPageUrl('StudentDetail')}?id=${id}`);
   };
   const courseOptions = { courses: listOptions?.courses || [], products: listOptions?.products || [] };
-  const teamOptions = listTeams(users);
+  // A CS Manager: their own location's teams only (2026-10-14).
+  const myLocation = currentUser?.app_role === 'cs_manager'
+    ? (isAllTeamsCsManager(currentUser) ? (filterLocation !== 'all' ? filterLocation : null) : userLocationIn(users, currentUser.id))
+    : null;
+  const teamOptions = listTeams(users).filter(t => !myLocation || teamLocationOf(t.leader) === myLocation);
+
+  /* Every filter on the page as one list (2026-12-07): the side panel draws them grouped, the chips show the ones on,
+     and the column headers use the main ones. Who sees which is as before. */
+  const adminFilters = (['super_admin', 'broker_admin'].includes(currentUser.app_role) || ((currentUser.app_role === 'cs_manager' || forexReader) && activeTab === 'all')) && (activeTab === 'all' || activeTab === 'open_pool');
+  const opt = (pairs) => pairs.map(([value, label]) => ({ value, label }));
+  const filterDefs = [
+    { key: 'cs', group: 'Student', label: currentUser.app_role === 'cs_manager' || forexReader ? 'CS' : 'CS / mentor', multi: true, facet: 'mentor', value: filterMentor, set: setFilterMentor, options: uniqueMentors.map((m) => ({ value: m, label: m })), show: adminFilters && activeTab === 'all' },
+    { key: 'team', group: 'Student', label: 'Team', multi: true, facet: 'team', value: filterTeam, set: setFilterTeam, options: [...teamOptions.map((t) => ({ value: t.id, label: t.name })), { value: 'none', label: 'No team' }], show: adminFilters },
+    { key: 'location', group: 'Student', label: 'Location', value: filterLocation, set: setFilterLocation, anyLabel: 'All locations', options: LOCATIONS.map((l) => ({ value: l.value, label: l.label })), show: adminFilters && (currentUser.app_role !== 'cs_manager' || isAllTeamsCsManager(currentUser)) },
+    { key: 'status', group: 'Student', label: 'Status', value: filterStatus, set: setFilterStatus, options: opt([['ACTIVE', 'Active'], ['INACTIVE', 'Inactive']]), show: adminFilters },
+    { key: 'priority', group: 'Student', label: 'Priority', multi: true, facet: 'priority', value: filterPriority, set: setFilterPriority, options: PRIORITY_KEYS.map((p) => ({ value: p, label: PRIORITY[p].label })) },
+    { key: 'language', group: 'Student', label: 'Language', multi: true, facet: 'language', value: filterLanguage, set: setFilterLanguage, options: [...LANGUAGES.map((l) => ({ value: l, label: l })), { value: 'none', label: 'No language' }] },
+    { key: 'mt5', group: 'Student', label: 'MT5 account', facet: 'mt5', value: filterMt5, set: setFilterMt5, options: opt([['none', 'No MT5'], ['has', 'Has MT5']]) },
+    { key: 'level', group: 'Student', label: 'Level', value: filterLevel, set: setFilterLevel, options: opt([['LEVEL_1', 'Level 1'], ['LEVEL_2', 'Level 2']]) },
+    { key: 'tag', group: 'Student', label: 'Tag', multi: true, value: filterTag, set: setFilterTag, options: tagCatalog.filter((t) => t.active !== false).map((t) => ({ value: t.name, label: t.name })) },
+    { key: 'birthday', group: 'Student', label: 'Birthday', value: filterBirthday, set: setFilterBirthday, options: opt([['today', 'Today'], ['week', 'This week'], ['month', 'This month'], ['range', 'Between…']]),
+      extra: filterBirthday === 'range' && (
+        <div className="flex items-center gap-1 text-xs text-gray-500">
+          <Input type="date" value={bdayFrom} onChange={(e) => setBdayFrom(e.target.value)} className="h-8 w-[140px] text-xs" aria-label="Birthday from" />to
+          <Input type="date" value={bdayTo} onChange={(e) => setBdayTo(e.target.value)} className="h-8 w-[140px] text-xs" aria-label="Birthday to" />
+        </div>
+      ) },
+    { key: 'course', group: 'Course and money', label: 'Course / product', multi: true, value: filterCourse, set: setFilterCourse,
+      options: [{ value: 'none', label: 'No course or product' }, ...courseOptions.courses.map((c) => ({ value: `course:${c}`, label: `Course · ${c}` })), ...courseOptions.products.map((p) => ({ value: `product:${p}`, label: `Product · ${p}` }))] },
+    { key: 'enrolment', group: 'Course and money', label: 'Enrolled', value: filterEnrolment, set: setFilterEnrolment, options: opt([['enrolled', 'Enrolled'], ['not_enrolled', 'Not enrolled']]) },
+    { key: 'balance', group: 'Course and money', label: 'Balance', value: filterBalance, set: setFilterBalance, options: opt([['owing', 'Has balance'], ['paid', 'Fully paid']]) },
+    { key: 'bonus', group: 'Course and money', label: 'Bonus', value: filterBonus, set: setFilterBonus,
+      options: opt([['pending', 'Pending — any'], ['sent_back', 'Sent back'], ['after_payment', 'After full payment'], ['needs_call', 'Needs call + MT5'], ['with_finance', 'With finance'], ['waiting_broker', 'Waiting for broker admin']]) },
+    { key: 'onboarding', group: 'Classes and meetings', label: 'Onboarded', value: filterOnboarding, set: setFilterOnboarding, options: opt([['onboarded', 'Onboarded'], ['not_onboarded', 'Not onboarded']]) },
+    { key: 'classes', group: 'Classes and meetings', label: 'LMS classes', value: filterClasses, set: setFilterClasses, options: opt([['attended', 'Attended a class'], ['none_attended', 'No class attended'], ['booked', 'Booked a class'], ['upcoming', 'Upcoming class']]) },
+    { key: 'category', group: 'Classes and meetings', label: 'Category', value: filterCategory, set: setFilterCategory, options: [...STUDENT_CATEGORIES.map(([k, l]) => ({ value: k, label: `${l} students` })), { value: 'none', label: 'Neither' }] },
+    { key: 'stage', group: 'Classes and meetings', label: 'Stage (after meeting)', multi: true, facet: 'meetingStage', value: filterMeetingStage, set: setFilterMeetingStage, options: [...Object.entries(STAGE_LABEL).map(([k, l]) => ({ value: k, label: l })), { value: 'none', label: 'No meeting outcome' }] },
+    { key: 'client_stage', group: 'Follow-up and contact', label: 'Client stage', value: filterClientStage, set: setFilterClientStage,
+      options: [...FOLLOWUP_STAGES.map((x) => ({ value: x, label: x })), { value: 'New', label: 'New (not called yet)' }, { value: 'Contacted', label: 'Contacted (old stage)' }, { value: 'none', label: 'No follow-up' }] },
+    { key: 'followup', group: 'Follow-up and contact', label: 'Follow-up today', value: filterFollowup, set: setFilterFollowup, options: opt([['due_not_called', 'Due · not called yet'], ['not_called_today', 'Not called today'], ['called_today', 'Called today']]) },
+    { key: 'touch', group: 'Since given to their CS', label: 'Nothing done (no call, WhatsApp, class or meeting)', value: filterTouch, set: setFilterTouch, options: opt([['untouched', 'Nothing done'], ['touched', 'Something done']]) },
+    { key: 'missing', group: 'Since given to their CS', label: 'Not yet', multi: true, facet: 'missing', value: filterMissing, set: setFilterMissing, options: opt([['call', 'No call yet'], ['whatsapp', 'No WhatsApp yet'], ['class', 'No class yet'], ['meeting', 'No meeting yet']]) },
+  ].filter((d) => d.show !== false);
+  const defByKey = Object.fromEntries(filterDefs.map((d) => [d.key, d]));
+  const dateOn = filterDateRange && filterDateRange !== 'all';
+  const clearAllFilters = () => {
+    for (const d of filterDefs) if (d.key !== 'location' || !isAllTeamsCsManager(currentUser)) d.set('all');
+    setFilterDateRange('all'); setFromParam(''); setToParam(''); setDateField('added'); setBdayFrom(''); setBdayTo(''); setOnlyNew(false);
+  };
+  const touchCount = (facets.touch || []).find((f) => f.key === 'untouched')?.count;
+  const missingCount = (k) => (facets.missing || []).find((f) => f.key === k)?.count;
+  const missingList = listOf(filterMissing);
+  const toggleMissing = (k) => setFilterMissing((prev) => { const l = listOf(prev); return (l.includes(k) ? l.filter((x) => x !== k) : [...l, k]).join(',') || 'all'; });
+  const quick = (key, label, on, apply, off, count) => ({ key, label, count, active: on, onClick: () => (on ? off() : apply()) });
+  const quickViews = [
+    quick('untouched', 'Nothing done since given to CS', filterTouch === 'untouched', () => setFilterTouch('untouched'), () => setFilterTouch('all'), touchCount),
+    quick('no_call', 'No call yet', missingList.includes('call'), () => toggleMissing('call'), () => toggleMissing('call'), missingCount('call')),
+    quick('no_whatsapp', 'No WhatsApp yet', missingList.includes('whatsapp'), () => toggleMissing('whatsapp'), () => toggleMissing('whatsapp'), missingCount('whatsapp')),
+    quick('no_class', 'No class yet', missingList.includes('class'), () => toggleMissing('class'), () => toggleMissing('class'), missingCount('class')),
+    quick('no_meeting', 'No meeting yet', missingList.includes('meeting'), () => toggleMissing('meeting'), () => toggleMissing('meeting'), missingCount('meeting')),
+    quick('no_mt5', 'No MT5', filterMt5 === 'none', () => setFilterMt5('none'), () => setFilterMt5('all'), (facets.mt5 || []).find((f) => f.key === 'none')?.count),
+    quick('owing', 'Balance due', filterBalance === 'owing', () => setFilterBalance('owing'), () => setFilterBalance('all')),
+    quick('due', 'Follow-up today', filterFollowup === 'due_not_called', () => setFilterFollowup('due_not_called'), () => setFilterFollowup('all')),
+    quick('bonus', 'Bonus pending', filterBonus === 'pending', () => setFilterBonus('pending'), () => setFilterBonus('all')),
+    quick('new_week', 'Added this week', dateField === 'added' && filterDateRange === 'weekly', () => { setDateField('added'); setFilterDateRange('weekly'); }, () => setFilterDateRange('all')),
+    ...((newForMe > 0 || onlyNew) ? [quick('new_for_me', 'New for you', onlyNew, () => { setOnlyNew(true); if (isMentor) setActiveTab('my'); }, () => setOnlyNew(false), newForMe)] : []),
+  ];
   const canDelete = canDeleteStudent(currentUser.app_role);
   
   const getStatusColor = (status) => {
@@ -502,63 +678,55 @@ export default function Students() {
       : 'bg-gray-100 text-gray-800 border-gray-200';
   };
 
-  const handleExportStudents = async () => {
+  // Everyone the tab and filters match, not just this page — as an Excel workbook ('xlsx') or as CSV, the same columns.
+  const exportStudents = async (kind) => {
     if (total === 0) {
       toast.error('No students to export');
       return;
     }
-    // Everyone the tab and filters match, not just this page.
-    let filteredStudents;
+    setExporting(true);
+    let failed = 'Could not load the students to export';
     try {
-      filteredStudents = await fetchAllMatching();
-    } catch (e) {
-      toast.error(e?.message || 'Could not load the students to export');
-      return;
-    }
+      const filteredStudents = await fetchAllMatching();
+      const fileName = `students_export_${format(new Date(), 'yyyy-MM-dd')}.${kind === 'xlsx' ? 'xlsx' : 'csv'}`;
 
-    const escapeCSV = (value) => {
-      if (value === null || value === undefined) return '';
-      const stringValue = String(value);
-      if (stringValue.includes(',') || stringValue.includes('"') || stringValue.includes('\n')) {
-        return `"${stringValue.replace(/"/g, '""')}"`;
+      if (kind === 'xlsx') {
+        failed = 'Could not make the Excel file';
+        await downloadExcel({ fileName, sheet: 'Students', columns: EXPORT_COLUMNS, rows: filteredStudents.map(s => EXPORT_COLUMNS.map(c => c.value(s))) });
+      } else {
+        const escapeCSV = (value) => {
+          if (value === null || value === undefined) return '';
+          const stringValue = String(value);
+          if (stringValue.includes(',') || stringValue.includes('"') || stringValue.includes('\n')) {
+            return `"${stringValue.replace(/"/g, '""')}"`;
+          }
+          return stringValue;
+        };
+        const csvValue = (c, s) => {
+          const v = c.value(s);
+          return c.type === 'date' ? (v ? format(new Date(v), 'yyyy-MM-dd') : '') : v;
+        };
+        const csvContent = [
+          EXPORT_COLUMNS.map(c => c.header).join(','),
+          ...filteredStudents.map(s => EXPORT_COLUMNS.map(c => escapeCSV(csvValue(c, s))).join(','))
+        ].join('\n');
+
+        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = fileName;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
       }
-      return stringValue;
-    };
-
-    const csvContent = [
-      ['Student Code', 'Full Name', 'Email', 'Phone', 'Country', 'User ID', 'CS', 'Senior Mentor', 'Team', 'Course', 'Status', 'Enrolment', 'Classes Attended', 'Classes Booked', 'Classes Upcoming', 'Tags', 'Created Date', 'Notes'].join(','),
-      ...filteredStudents.map(s => [
-        escapeCSV(s.student_code || ''),
-        escapeCSV(s.full_name || ''),
-        escapeCSV(s.email || ''),
-        escapeCSV(s.phone || ''),
-        escapeCSV(s.country || ''),
-        escapeCSV(s.user_id || ''),
-        escapeCSV(s.primary_mentor_name || ''),
-        escapeCSV(s.senior_mentor_name || ''),
-        escapeCSV(s.team_name || ''),
-        escapeCSV(courseLabel(s.lms_course)),
-        escapeCSV(s.status || ''),
-        escapeCSV(ENROLMENT[enrolmentOf(s)].label),
-        escapeCSV(s.lms_classes?.attended ?? ''),
-        escapeCSV(s.lms_classes?.booked ?? ''),
-        escapeCSV(s.lms_classes?.upcoming ?? ''),
-        escapeCSV(tagNamesOf(s).join(', ')),
-        escapeCSV(s.created_date ? format(new Date(s.created_date), 'yyyy-MM-dd') : ''),
-        escapeCSV(s.notes || '')
-      ].join(','))
-    ].join('\n');
-
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `students_export_${format(new Date(), 'yyyy-MM-dd')}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-    toast.success(`Exported ${filteredStudents.length} students successfully`);
+      toast.success(`Exported ${filteredStudents.length} students successfully`);
+    } catch (e) {
+      toast.error(e?.message || failed);
+    } finally {
+      setExporting(false);
+    }
   };
 
   return (
@@ -570,7 +738,7 @@ export default function Students() {
           title="Students"
           description="Profiles, mentors, levels and funding activity for every student."
           actions={<>
-            {canEdit && selectedStudents.length > 0 && (
+            {canTransfer && selectedStudents.length > 0 && (
               <Button onClick={() => setShowTransferDialog(true)}>
                 <ArrowRightLeft className="h-4 w-4 mr-2" />
                 Transfer {selectedStudents.length}
@@ -592,10 +760,26 @@ export default function Students() {
               </Button>
             )}
             {['super_admin', 'broker_admin'].includes(currentUser.app_role) && (
-              <Button onClick={handleExportStudents} variant="outline" className="border-green-600 text-green-600 hover:bg-green-50">
-                <Download className="h-4 w-4 mr-2" />
-                Export
-              </Button>
+              // Every student the tab and filters match: an Excel workbook or a CSV
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="outline" disabled={exporting} className="border-green-600 text-green-600 hover:bg-green-50">
+                    {exporting ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Download className="h-4 w-4 mr-2" />}
+                    Export
+                    <ChevronDown className="h-4 w-4 ml-1" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onSelect={() => exportStudents('xlsx')}>
+                    <FileSpreadsheet className="h-4 w-4 mr-2 text-green-600" />
+                    Excel (.xlsx)
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => exportStudents('csv')}>
+                    <FileText className="h-4 w-4 mr-2 text-slate-500" />
+                    CSV
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             )}
             {['super_admin', 'broker_admin'].includes(currentUser.app_role) && (
               <Button onClick={() => setShowBulkImportDialog(true)} variant="outline" className="border-blue-600 text-blue-600 hover:bg-blue-50">
@@ -612,225 +796,49 @@ export default function Students() {
           </>}
         />
 
-        {/* Search and Filters */}
+        {/* Search and filters (2026-12-07): one bar, quick views, the filters that are on as chips; the rest in the panel
+            and on the table's column headers. */}
         <Card className="border-gray-200">
-          <CardContent className="p-4">
-            <div className="flex flex-col md:flex-row md:flex-wrap gap-3">
-              {/* Search */}
+          <CardContent className="space-y-3 p-4">
+            <div className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center">
               <div className="relative flex-1 md:min-w-[260px]">
-                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-400" />
-                <Input
-                  placeholder="Search by name, code, email or phone..."
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  className="pl-10"
-                />
+                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+                <Input placeholder="Search by name, code, email or phone..." value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="pl-10" />
               </div>
-
-              {/* New for you — given to you, not opened yet (the sidebar's count) */}
-              {(newForMe > 0 || onlyNew) && (
-                <Button type="button" variant={onlyNew ? 'default' : 'outline'}
-                  onClick={() => { setOnlyNew(v => !v); if (isMentor) setActiveTab('my'); }}
-                  className={onlyNew ? 'bg-emerald-600 hover:bg-emerald-700' : 'border-emerald-600 text-emerald-700 hover:bg-emerald-50'}>
-                  <Sparkles className="h-4 w-4 mr-2" />New for you ({newForMe})
-                </Button>
-              )}
-
-              {/* Tag Filter — everyone, on every tab */}
-              <Select value={filterTag} onValueChange={(v) => v && setFilterTag(v)}>
-                <SelectTrigger className="w-full md:w-52">
-                  <SelectValue placeholder="Tag" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All tags</SelectItem>
-                  {tagCatalog.filter(t => t.active !== false).map(t => <SelectItem key={t.id} value={t.name}>{t.name}</SelectItem>)}
-                </SelectContent>
-              </Select>
-
-              {/* Enrolled Filter — everyone, on every tab */}
-              <Select value={filterEnrolment} onValueChange={(v) => v && setFilterEnrolment(v)}>
-                <SelectTrigger className="w-full md:w-44">
-                  <SelectValue placeholder="Enrolled" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">Enrolled or not</SelectItem>
-                  <SelectItem value="enrolled">Enrolled</SelectItem>
-                  <SelectItem value="not_enrolled">Not enrolled</SelectItem>
-                </SelectContent>
-              </Select>
-
-              {/* Onboarded Filter — everyone, on every tab */}
-              <Select value={filterOnboarding} onValueChange={(v) => v && setFilterOnboarding(v)}>
-                <SelectTrigger className="w-full md:w-44">
-                  <SelectValue placeholder="Onboarded" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">Onboarded or not</SelectItem>
-                  <SelectItem value="onboarded">Onboarded</SelectItem>
-                  <SelectItem value="not_onboarded">Not onboarded</SelectItem>
-                </SelectContent>
-              </Select>
-
-              {/* LMS classes — everyone, on every tab */}
-              <Select value={filterClasses} onValueChange={(v) => v && setFilterClasses(v)}>
-                <SelectTrigger className="w-full md:w-44">
-                  <SelectValue placeholder="Classes" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">Any classes</SelectItem>
-                  <SelectItem value="attended">Attended a class</SelectItem>
-                  <SelectItem value="booked">Booked a class</SelectItem>
-                  <SelectItem value="upcoming">Upcoming class</SelectItem>
-                </SelectContent>
-              </Select>
-
-              {/* Course / Product, Balance and Date — everyone, on every tab */}
-              <Select value={filterCourse} onValueChange={(v) => v && setFilterCourse(v)}>
-                <SelectTrigger className="w-full md:w-52">
-                  <SelectValue placeholder="Course / Product" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All courses &amp; products</SelectItem>
-                  <SelectItem value="none">No course or product</SelectItem>
-                  {courseOptions.courses.map(c => <SelectItem key={'c' + c} value={'course:' + c}>Course · {c}</SelectItem>)}
-                  {courseOptions.products.map(p => <SelectItem key={'p' + p} value={'product:' + p}>Product · {p}</SelectItem>)}
-                </SelectContent>
-              </Select>
-
-              <Select value={filterBalance} onValueChange={(v) => v && setFilterBalance(v)}>
-                <SelectTrigger className="w-full md:w-40">
-                  <SelectValue placeholder="Balance" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">Any balance</SelectItem>
-                  <SelectItem value="owing">Has balance</SelectItem>
-                  <SelectItem value="paid">Fully paid</SelectItem>
-                </SelectContent>
-              </Select>
-
-              <Select value={filterDateRange} onValueChange={setFilterDateRange}>
-                <SelectTrigger className="w-full md:w-40">
-                  <SelectValue placeholder="Date added" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">Added any time</SelectItem>
-                  <SelectItem value="weekly">Last 7 days</SelectItem>
-                  <SelectItem value="monthly">Last 30 days</SelectItem>
-                  <SelectItem value="custom">Custom range</SelectItem>
-                </SelectContent>
-              </Select>
-              {filterDateRange === 'custom' && (
-                <>
-                  <Popover>
-                    <PopoverTrigger asChild>
-                      <Button variant="outline" className="w-full md:w-36">
-                        {customDateFrom ? format(customDateFrom, 'MMM d, yyyy') : 'From date'}
-                      </Button>
-                    </PopoverTrigger>
-                    <PopoverContent className="w-auto p-0">
-                      <Calendar mode="single" selected={customDateFrom} onSelect={setCustomDateFrom} initialFocus />
-                    </PopoverContent>
-                  </Popover>
-                  <Popover>
-                    <PopoverTrigger asChild>
-                      <Button variant="outline" className="w-full md:w-36">
-                        {customDateTo ? format(customDateTo, 'MMM d, yyyy') : 'To date'}
-                      </Button>
-                    </PopoverTrigger>
-                    <PopoverContent className="w-auto p-0">
-                      <Calendar mode="single" selected={customDateTo} onSelect={setCustomDateTo} initialFocus />
-                    </PopoverContent>
-                  </Popover>
-                </>
-              )}
-
-              {/* Admin Filters */}
-              {['super_admin', 'broker_admin'].includes(currentUser.app_role) && (activeTab === 'all' || activeTab === 'open_pool') && (
-                <>
-                  {/* Mentor Filter */}
-                  {activeTab === 'all' && (
-                    <Select value={filterMentor} onValueChange={setFilterMentor}>
-                      <SelectTrigger className="w-48">
-                        <SelectValue placeholder="Filter by Mentor" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="all">All Mentors</SelectItem>
-                        {uniqueMentors.map((mentor) => (
-                          <SelectItem key={mentor} value={mentor}>
-                            {mentor}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  )}
-
-                  {/* Status Filter */}
-                  <Select value={filterStatus} onValueChange={setFilterStatus}>
-                    <SelectTrigger className="w-36">
-                      <SelectValue placeholder="Status" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All Status</SelectItem>
-                      <SelectItem value="ACTIVE">Active</SelectItem>
-                      <SelectItem value="INACTIVE">Inactive</SelectItem>
-                    </SelectContent>
-                  </Select>
-
-
-
-                  {/* Team Filter */}
-                  <Select value={filterTeam} onValueChange={setFilterTeam}>
-                    <SelectTrigger className="w-44">
-                      <SelectValue placeholder="Team" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All Teams</SelectItem>
-                      {teamOptions.map(t => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}
-                      <SelectItem value="none">No team</SelectItem>
-                    </SelectContent>
-                  </Select>
-
-
-                  {/* Level Filter */}
-                  <Select value={filterLevel} onValueChange={setFilterLevel}>
-                    <SelectTrigger className="w-36">
-                      <SelectValue placeholder="Level" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All Levels</SelectItem>
-                      <SelectItem value="LEVEL_1">Level 1</SelectItem>
-                      <SelectItem value="LEVEL_2">Level 2</SelectItem>
-                    </SelectContent>
-                  </Select>
-
-                </>
-              )}
+              <DateFilter field={dateField} onField={setDateField} range={filterDateRange} onRange={setFilterDateRange}
+                from={customDateFrom} to={customDateTo} onFrom={setCustomDateFrom} onTo={setCustomDateTo} />
+              <FiltersButton count={filterDefs.filter(isOn).length} onClick={() => setFiltersOpen(true)} />
+              <SortMenu value={sortKey} onChange={setSortKey} />
+              <SavedViews />
             </div>
+            <QuickViews views={quickViews} />
+            <ActiveChips defs={filterDefs} onClearAll={clearAllFilters} total={listLoading ? undefined : total}
+              extra={[
+                ...(dateOn ? [{ key: 'date', text: `${({ added: 'Added', assigned: 'Given to CS', onboarded: 'Onboarded', called: 'Last call', whatsapp: 'Last WhatsApp' })[dateField] || 'Added'}: ${dateRange ? `${format(dateRange.from, 'd MMM yyyy')} – ${format(dateRange.to, 'd MMM yyyy')}` : 'pick the dates'}`, clear: () => { setFilterDateRange('all'); setFromParam(''); setToParam(''); } }] : []),
+                ...(onlyNew ? [{ key: 'new', text: 'New for you', clear: () => setOnlyNew(false) }] : []),
+              ]} />
+            {/* A server from before the follow-up filter sends everyone: said, rather than looking filtered. */}
+            {filterFollowup !== 'all' && list && !listFetching && list.followup_filter !== filterFollowup && (
+              <p className="text-sm text-amber-700">The Follow-up today filter needs the server update — until then this list isn't filtered by it.</p>
+            )}
+            {filterBonus !== 'all' && list && !listFetching && list.bonus_filter !== filterBonus && (
+              <p className="text-sm text-amber-700">The Bonus filter needs the server update — until then this list isn't filtered by it.</p>
+            )}
           </CardContent>
         </Card>
+        <FiltersPanel open={filtersOpen} onOpenChange={setFiltersOpen} defs={filterDefs} facets={facets} onClearAll={clearAllFilters} />
 
-        {/* Tabs for mentors and admins, single table for assistance/others */}
+        {/* Tabs for mentors and admins, single table for assistance/others. No Co-Managed tab (the user, 2026-10-08) —
+            co-management itself works as before. */}
         {isMentor || isAdmin ? (
           <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-            <TabsList className="flex h-auto w-full max-w-5xl justify-start overflow-x-auto sm:grid" style={{ gridTemplateColumns: isMentor ? (hasTeamView ? '1fr 1fr 1fr 1fr' : '1fr 1fr 1fr') : (['broker_admin', 'super_admin'].includes(currentUser.app_role) ? '1fr 1fr 1fr 1fr' : (currentUser.app_role === 'academic_head' ? '1fr 1fr' : '1fr')) }}>
+            <TabsList className="flex h-auto w-full max-w-5xl justify-start overflow-x-auto sm:grid" style={{ gridTemplateColumns: isMentor ? `repeat(${1 + (hasTeamView ? 1 : 0) + (seesAllStudents ? 1 : 0)}, 1fr)` : (['academic_head', 'broker_admin', 'super_admin'].includes(currentUser.app_role) ? '1fr 1fr' : '1fr') }}>
               {isMentor && <TabsTrigger value="my">My Students</TabsTrigger>}
               {hasTeamView && <TabsTrigger value="team">Team Students</TabsTrigger>}
-              {isMentor && (
-                <TabsTrigger value="co_managed" className="flex items-center gap-1">
-                  <Share2 className="h-3.5 w-3.5" />
-                  Co-Managed ({(counts.co_managed ?? 0).toLocaleString()})
-                </TabsTrigger>
-              )}
 
-              {isAdmin && <TabsTrigger value="all">All Students</TabsTrigger>}
+              {seesAllStudents && <TabsTrigger value="all">All Students</TabsTrigger>}
               {['academic_head', 'broker_admin', 'super_admin'].includes(currentUser.app_role) && (
                 <TabsTrigger value="open_pool">Delta Open Students</TabsTrigger>
-              )}
-              {['broker_admin', 'super_admin'].includes(currentUser.app_role) && (
-                <TabsTrigger value="admin_co_managed" className="flex items-center gap-1">
-                  <Share2 className="h-3.5 w-3.5" />
-                  Co-Managed ({(counts.admin_co_managed ?? 0).toLocaleString()})
-                </TabsTrigger>
               )}
             </TabsList>
 
@@ -847,42 +855,49 @@ export default function Students() {
                   <Table>
                     <TableHeader>
                       <TableRow className="bg-gray-50">
-                        <TableHead className="font-semibold">Student Code</TableHead>
-                        <TableHead className="font-semibold">Student</TableHead>
+                        <TableHead className="font-semibold"><SortHead label="Student Code" field="code" value={sortKey} onChange={setSortKey} firstDir="asc" /></TableHead>
+                        <TableHead className="font-semibold"><SortHead label="Student" field="name" value={sortKey} onChange={setSortKey} firstDir="asc" /></TableHead>
                         <TableHead className="font-semibold">Phone</TableHead>
-                        <TableHead className="font-semibold">CS</TableHead>
-                        <TableHead className="font-semibold">Team</TableHead>
-                      <TableHead className="font-semibold">Course</TableHead>
-                      <TableHead className="font-semibold">Balance</TableHead>
+                        <TableHead className="font-semibold">MT5</TableHead>
+                        <TableHead className="font-semibold"><ColumnHead label="CS" def={defByKey.cs} facet={facets.mentor} /></TableHead>
+                        <TableHead className="font-semibold"><ColumnHead label="Team" def={defByKey.team} facet={facets.team} /></TableHead>
+                      <TableHead className="font-semibold"><ColumnHead label="Course" def={defByKey.course} /></TableHead>
+                      <TableHead className="font-semibold"><ColumnHead label="Balance" def={defByKey.balance} /></TableHead>
                         <TableHead className="font-semibold">Status</TableHead>
-                        <TableHead className="font-semibold">Enrolled</TableHead>
-                        <TableHead className="font-semibold">Onboarded</TableHead>
-                      <TableHead className="font-semibold">Classes</TableHead>
+                        <TableHead className="font-semibold"><ColumnHead label="Stage" def={defByKey.stage} facet={facets.meetingStage} /></TableHead>
+                        <TableHead className="font-semibold"><ColumnHead label="Enrolled" def={defByKey.enrolment} /></TableHead>
+                        <TableHead className="font-semibold"><ColumnHead label="Onboarded" def={defByKey.onboarding} /></TableHead>
+                      <TableHead className="font-semibold"><ColumnHead label="Classes" def={defByKey.classes} /></TableHead>
                         <TableHead className="font-semibold">Tags</TableHead>
-                        <TableHead className="font-semibold">Created</TableHead>
+                        <TableHead className="font-semibold"><SortHead label="Created" field="added" value={sortKey} onChange={setSortKey} firstDir="desc" /></TableHead>
                         <TableHead className="font-semibold text-right">Actions</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
                       {displayStudents.length === 0 ? (
                         <TableRow>
-                          <TableCell colSpan={14} className="text-center py-8 text-gray-500">
+                          <TableCell colSpan={16} className="text-center py-8 text-gray-500">
                             {emptyText('No students found')}
                           </TableCell>
                         </TableRow>
                       ) : (
                         displayStudents.map((student) => (
-                          <TableRow key={student.id} className="cursor-pointer hover:bg-gray-50 transition-colors" onClick={(e) => openStudent(e, student.id)}>
+                          <TableRow key={student.id} className={`cursor-pointer transition-colors ${priorityRowClass(student)}`} onClick={(e) => openStudent(e, student.id)}>
                             <TableCell className="font-mono text-sm font-medium text-blue-600">
                               {student.student_code}
+                              <div className="mt-1.5 font-sans"><PriorityPicker student={student} currentUser={currentUser} /></div>
                             </TableCell>
                             <TableCell>
                               <div className="font-medium text-slate-900">{student.full_name}<NewForYou student={student} me={currentUser.id} /></div>
                               {student.email && <div className="text-xs text-slate-500">{student.email}</div>}
+                              <BonusPendingBadge info={student.bonus_pending} student={student} className="mt-1" />
+<BirthdayTag date={student.birth_date} className="mt-1 ml-1" />
+<TouchTag student={student} className="mt-1 ml-1" /><StudentCategoryTags student={student} className="mt-1 ml-1" />
                             </TableCell>
-                            <TableCell className="text-sm font-mono">{student.phone}</TableCell>
+                            <TableCell><div className="text-sm font-mono">{student.phone}</div><div className="mt-1.5"><LanguagePicker student={student} currentUser={currentUser} /></div></TableCell>
+<TableCell className="whitespace-nowrap font-mono text-sm">{student.mt5_primary ? <span title={student.mt5_count > 1 ? `Primary of ${student.mt5_count} MT5 accounts` : "Primary MT5"}>{student.mt5_primary}{student.mt5_count > 1 && <span className="ml-1 font-sans text-[10px] text-gray-400">+{student.mt5_count - 1}</span>}</span> : <span className="text-gray-300">—</span>}</TableCell>
                             <TableCell className="text-sm">{student.primary_mentor_name}</TableCell>
-                            <TableCell className="text-sm">{student.team_name || '-'}</TableCell>
+                            <TableCell className="text-sm">{student.team_name || '-'}<BangaloreBadge location={studentLocationOf(student)} className="ml-1.5" /><DubaiStudBadge student={student} className="ml-1.5" /></TableCell>
                             <TableCell className="max-w-[220px] text-sm"><CourseCell student={student} /></TableCell>
                             <TableCell><BalanceCell student={student} /></TableCell>
                             <TableCell>
@@ -890,6 +905,7 @@ export default function Students() {
                                 {student.status}
                               </Badge>
                             </TableCell>
+                            <TableCell>{student.meeting_stage ? <MeetingStageBadge stage={student.meeting_stage} summary={student.meeting_stage_summary} /> : <span className="text-gray-300">—</span>}</TableCell>
                             <TableCell><EnrolledSwitch student={student} currentUser={currentUser} /></TableCell>
                             <TableCell><OnboardedSwitch student={student} currentUser={currentUser} /></TableCell>
                             <TableCell><ClassesCell student={student} /></TableCell>
@@ -901,6 +917,7 @@ export default function Students() {
                               <div className="flex justify-end gap-1">
                                 <CallButton variant="icon" student={student} />
                                 <EditDetailsButton student={student} currentUser={currentUser} />
+                                <StudentRowExtras student={student} currentUser={currentUser} />
                                 <Link to={createPageUrl('StudentDetail') + '?id=' + student.id}>
                                   <Button size="sm" variant="ghost" className="h-8 w-8 p-0" title="View">
                                     <Eye className="h-4 w-4" />
@@ -943,42 +960,49 @@ export default function Students() {
                 <Table>
                   <TableHeader>
                     <TableRow className="bg-gray-50">
-                      <TableHead className="font-semibold">Student Code</TableHead>
-                      <TableHead className="font-semibold">Student</TableHead>
+                      <TableHead className="font-semibold"><SortHead label="Student Code" field="code" value={sortKey} onChange={setSortKey} firstDir="asc" /></TableHead>
+                      <TableHead className="font-semibold"><SortHead label="Student" field="name" value={sortKey} onChange={setSortKey} firstDir="asc" /></TableHead>
                       <TableHead className="font-semibold">Phone</TableHead>
-                      <TableHead className="font-semibold">CS</TableHead>
-                      <TableHead className="font-semibold">Team</TableHead>
-                      <TableHead className="font-semibold">Course</TableHead>
-                      <TableHead className="font-semibold">Balance</TableHead>
+                      <TableHead className="font-semibold">MT5</TableHead>
+                      <TableHead className="font-semibold"><ColumnHead label="CS" def={defByKey.cs} facet={facets.mentor} /></TableHead>
+                      <TableHead className="font-semibold"><ColumnHead label="Team" def={defByKey.team} facet={facets.team} /></TableHead>
+                      <TableHead className="font-semibold"><ColumnHead label="Course" def={defByKey.course} /></TableHead>
+                      <TableHead className="font-semibold"><ColumnHead label="Balance" def={defByKey.balance} /></TableHead>
                       <TableHead className="font-semibold">Status</TableHead>
-                      <TableHead className="font-semibold">Enrolled</TableHead>
-                      <TableHead className="font-semibold">Onboarded</TableHead>
-                      <TableHead className="font-semibold">Classes</TableHead>
+                      <TableHead className="font-semibold"><ColumnHead label="Stage" def={defByKey.stage} facet={facets.meetingStage} /></TableHead>
+                      <TableHead className="font-semibold"><ColumnHead label="Enrolled" def={defByKey.enrolment} /></TableHead>
+                      <TableHead className="font-semibold"><ColumnHead label="Onboarded" def={defByKey.onboarding} /></TableHead>
+                      <TableHead className="font-semibold"><ColumnHead label="Classes" def={defByKey.classes} /></TableHead>
                       <TableHead className="font-semibold">Tags</TableHead>
-                      <TableHead className="font-semibold">Created</TableHead>
+                      <TableHead className="font-semibold"><SortHead label="Created" field="added" value={sortKey} onChange={setSortKey} firstDir="desc" /></TableHead>
                       <TableHead className="font-semibold text-right">Actions</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {displayStudents.length === 0 ? (
                      <TableRow>
-                       <TableCell colSpan={14} className="text-center py-8 text-gray-500">
+                       <TableCell colSpan={16} className="text-center py-8 text-gray-500">
                          {emptyText('No team students found')}
                        </TableCell>
                      </TableRow>
                     ) : (
                      displayStudents.map((student) => (
-                       <TableRow key={student.id} className="cursor-pointer hover:bg-gray-50 transition-colors" onClick={(e) => openStudent(e, student.id)}>
+                       <TableRow key={student.id} className={`cursor-pointer transition-colors ${priorityRowClass(student)}`} onClick={(e) => openStudent(e, student.id)}>
                          <TableCell className="font-mono text-sm font-medium text-blue-600">
                            {student.student_code}
+                           <div className="mt-1.5 font-sans"><PriorityPicker student={student} currentUser={currentUser} /></div>
                          </TableCell>
                          <TableCell>
                            <div className="font-medium text-slate-900">{student.full_name}<NewForYou student={student} me={currentUser.id} /></div>
                            {student.email && <div className="text-xs text-slate-500">{student.email}</div>}
+                           <BonusPendingBadge info={student.bonus_pending} student={student} className="mt-1" />
+<BirthdayTag date={student.birth_date} className="mt-1 ml-1" />
+<TouchTag student={student} className="mt-1 ml-1" /><StudentCategoryTags student={student} className="mt-1 ml-1" />
                          </TableCell>
-                         <TableCell className="text-sm font-mono">{student.phone}</TableCell>
+                         <TableCell><div className="text-sm font-mono">{student.phone}</div><div className="mt-1.5"><LanguagePicker student={student} currentUser={currentUser} /></div></TableCell>
+<TableCell className="whitespace-nowrap font-mono text-sm">{student.mt5_primary ? <span title={student.mt5_count > 1 ? `Primary of ${student.mt5_count} MT5 accounts` : "Primary MT5"}>{student.mt5_primary}{student.mt5_count > 1 && <span className="ml-1 font-sans text-[10px] text-gray-400">+{student.mt5_count - 1}</span>}</span> : <span className="text-gray-300">—</span>}</TableCell>
                          <TableCell className="text-sm text-purple-600 font-medium">{student.primary_mentor_name}</TableCell>
-                         <TableCell className="text-sm">{student.team_name || '-'}</TableCell>
+                         <TableCell className="text-sm">{student.team_name || '-'}<BangaloreBadge location={studentLocationOf(student)} className="ml-1.5" /><DubaiStudBadge student={student} className="ml-1.5" /></TableCell>
                             <TableCell className="max-w-[220px] text-sm"><CourseCell student={student} /></TableCell>
                             <TableCell><BalanceCell student={student} /></TableCell>
                          <TableCell>
@@ -986,6 +1010,7 @@ export default function Students() {
                              {student.status}
                            </Badge>
                          </TableCell>
+                         <TableCell>{student.meeting_stage ? <MeetingStageBadge stage={student.meeting_stage} summary={student.meeting_stage_summary} /> : <span className="text-gray-300">—</span>}</TableCell>
                          <TableCell><EnrolledSwitch student={student} currentUser={currentUser} /></TableCell>
                          <TableCell><OnboardedSwitch student={student} currentUser={currentUser} /></TableCell>
                             <TableCell><ClassesCell student={student} /></TableCell>
@@ -997,6 +1022,7 @@ export default function Students() {
                            <div className="flex justify-end gap-1">
                              <CallButton variant="icon" student={student} />
                              <EditDetailsButton student={student} currentUser={currentUser} />
+                             <StudentRowExtras student={student} currentUser={currentUser} />
                              <Link to={createPageUrl('StudentDetail') + '?id=' + student.id}>
                                <Button size="sm" variant="ghost" className="h-8 w-8 p-0" title="View">
                                  <Eye className="h-4 w-4" />
@@ -1026,8 +1052,8 @@ export default function Students() {
             </TabsContent>
           )}
 
-          {/* All Students Tab (Admins Only) */}
-          {isAdmin && (
+          {/* All Students Tab (admins, CS Managers; the mentors every Forex student, view only) */}
+          {seesAllStudents && (
             <TabsContent value="all">
               <div className="rounded-2xl border border-slate-200/70 bg-white overflow-hidden shadow-soft">
                 <div className="p-4 bg-slate-50/70 border-b border-gray-200">
@@ -1035,8 +1061,9 @@ export default function Students() {
                     <Users className="h-5 w-5 text-blue-600" />
                     All Students ({total.toLocaleString()})
                   </h3>
+                  {forexReader && <p className="mt-1 text-sm text-gray-600">Every Forex student in the portal — view only here. Your own and your team&apos;s you work on from {hasTeamView ? 'My Students and Team Students' : 'My Students'}.</p>}
                 </div>
-                {canEdit && selectedStudents.length > 0 && (
+                {canTransfer && selectedStudents.length > 0 && (
                   <div className="flex flex-wrap items-center gap-3 border-b border-gray-200 bg-blue-50/60 px-4 py-2 text-sm text-slate-700">
                     <span className="font-medium">{selectedStudents.length.toLocaleString()} selected</span>
                     {pageAllSelected && selectedStudents.length < total && (
@@ -1050,7 +1077,7 @@ export default function Students() {
                 <Table>
                   <TableHeader>
                     <TableRow className="bg-gray-50">
-                      {canEdit && (
+                      {canTransfer && (
                         <TableHead className="w-12">
                           <Checkbox
                             checked={pageAllSelected}
@@ -1058,33 +1085,35 @@ export default function Students() {
                           />
                         </TableHead>
                       )}
-                      <TableHead className="font-semibold">Student Code</TableHead>
-                      <TableHead className="font-semibold">Student</TableHead>
+                      <TableHead className="font-semibold"><SortHead label="Student Code" field="code" value={sortKey} onChange={setSortKey} firstDir="asc" /></TableHead>
+                      <TableHead className="font-semibold"><SortHead label="Student" field="name" value={sortKey} onChange={setSortKey} firstDir="asc" /></TableHead>
                       <TableHead className="font-semibold">Phone</TableHead>
-                      <TableHead className="font-semibold">CS</TableHead>
-                      <TableHead className="font-semibold">Team</TableHead>
-                      <TableHead className="font-semibold">Course</TableHead>
-                      <TableHead className="font-semibold">Balance</TableHead>
+                      <TableHead className="font-semibold">MT5</TableHead>
+                      <TableHead className="font-semibold"><ColumnHead label="CS" def={defByKey.cs} facet={facets.mentor} /></TableHead>
+                      <TableHead className="font-semibold"><ColumnHead label="Team" def={defByKey.team} facet={facets.team} /></TableHead>
+                      <TableHead className="font-semibold"><ColumnHead label="Course" def={defByKey.course} /></TableHead>
+                      <TableHead className="font-semibold"><ColumnHead label="Balance" def={defByKey.balance} /></TableHead>
                       <TableHead className="font-semibold">Status</TableHead>
-                      <TableHead className="font-semibold">Enrolled</TableHead>
-                      <TableHead className="font-semibold">Onboarded</TableHead>
-                      <TableHead className="font-semibold">Classes</TableHead>
+                      <TableHead className="font-semibold"><ColumnHead label="Stage" def={defByKey.stage} facet={facets.meetingStage} /></TableHead>
+                      <TableHead className="font-semibold"><ColumnHead label="Enrolled" def={defByKey.enrolment} /></TableHead>
+                      <TableHead className="font-semibold"><ColumnHead label="Onboarded" def={defByKey.onboarding} /></TableHead>
+                      <TableHead className="font-semibold"><ColumnHead label="Classes" def={defByKey.classes} /></TableHead>
                       <TableHead className="font-semibold">Tags</TableHead>
-                      <TableHead className="font-semibold">Created</TableHead>
+                      <TableHead className="font-semibold"><SortHead label="Created" field="added" value={sortKey} onChange={setSortKey} firstDir="desc" /></TableHead>
                       <TableHead className="font-semibold text-right">Actions</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {displayStudents.length === 0 ? (
                       <TableRow>
-                        <TableCell colSpan={canEdit ? 15 : 14} className="text-center py-8 text-gray-500">
+                        <TableCell colSpan={canTransfer ? 17 : 16} className="text-center py-8 text-gray-500">
                           {emptyText('No students found')}
                         </TableCell>
                       </TableRow>
                     ) : (
                       displayStudents.map((student) => (
-                        <TableRow key={student.id} className="cursor-pointer hover:bg-gray-50 transition-colors" onClick={(e) => openStudent(e, student.id)}>
-                          {canEdit && (
+                        <TableRow key={student.id} className={`cursor-pointer transition-colors ${priorityRowClass(student)}`} onClick={(e) => openStudent(e, student.id)}>
+                          {canTransfer && (
                             <TableCell>
                               <Checkbox
                                 checked={!!selected[student.id]}
@@ -1094,14 +1123,19 @@ export default function Students() {
                           )}
                           <TableCell className="font-mono text-sm font-medium text-blue-600">
                             {student.student_code}
+                            <div className="mt-1.5 font-sans"><PriorityPicker student={student} currentUser={allTabUser} /></div>
                           </TableCell>
                           <TableCell>
                             <div className="font-medium text-slate-900">{student.full_name}<NewForYou student={student} me={currentUser.id} /></div>
                             {student.email && <div className="text-xs text-slate-500">{student.email}</div>}
+                            <BonusPendingBadge info={student.bonus_pending} student={student} className="mt-1" />
+<BirthdayTag date={student.birth_date} className="mt-1 ml-1" />
+<TouchTag student={student} className="mt-1 ml-1" /><StudentCategoryTags student={student} className="mt-1 ml-1" />
                           </TableCell>
-                          <TableCell className="text-sm font-mono">{student.phone}</TableCell>
+                          <TableCell><div className="text-sm font-mono">{student.phone}</div><div className="mt-1.5"><LanguagePicker student={student} currentUser={allTabUser} /></div></TableCell>
+<TableCell className="whitespace-nowrap font-mono text-sm">{student.mt5_primary ? <span title={student.mt5_count > 1 ? `Primary of ${student.mt5_count} MT5 accounts` : "Primary MT5"}>{student.mt5_primary}{student.mt5_count > 1 && <span className="ml-1 font-sans text-[10px] text-gray-400">+{student.mt5_count - 1}</span>}</span> : <span className="text-gray-300">—</span>}</TableCell>
                           <TableCell className="text-sm">{student.primary_mentor_name}</TableCell>
-                          <TableCell className="text-sm">{student.team_name || '-'}</TableCell>
+                          <TableCell className="text-sm">{student.team_name || '-'}<BangaloreBadge location={studentLocationOf(student)} className="ml-1.5" /><DubaiStudBadge student={student} className="ml-1.5" /></TableCell>
                             <TableCell className="max-w-[220px] text-sm"><CourseCell student={student} /></TableCell>
                             <TableCell><BalanceCell student={student} /></TableCell>
                           <TableCell>
@@ -1109,8 +1143,9 @@ export default function Students() {
                               {student.status}
                             </Badge>
                           </TableCell>
-                          <TableCell><EnrolledSwitch student={student} currentUser={currentUser} /></TableCell>
-                          <TableCell><OnboardedSwitch student={student} currentUser={currentUser} /></TableCell>
+                          <TableCell>{student.meeting_stage ? <MeetingStageBadge stage={student.meeting_stage} summary={student.meeting_stage_summary} /> : <span className="text-gray-300">—</span>}</TableCell>
+                          <TableCell><EnrolledSwitch student={student} currentUser={allTabUser} /></TableCell>
+                          <TableCell><OnboardedSwitch student={student} currentUser={allTabUser} /></TableCell>
                             <TableCell><ClassesCell student={student} /></TableCell>
                           <TableCell><StudentTagChips student={student} catalog={tagCatalog} /></TableCell>
                           <TableCell className="text-sm">
@@ -1118,8 +1153,9 @@ export default function Students() {
                           </TableCell>
                           <TableCell className="text-right">
                             <div className="flex justify-end gap-1">
-                              <CallButton variant="icon" student={student} />
-                              <EditDetailsButton student={student} currentUser={currentUser} />
+                              {!forexReader && <CallButton variant="icon" student={student} />}
+                              <EditDetailsButton student={student} currentUser={allTabUser} />
+                              <StudentRowExtras student={student} currentUser={allTabUser} />
                               <Link to={createPageUrl('StudentDetail') + '?id=' + student.id}>
                                 <Button size="sm" variant="ghost" className="h-8 w-8 p-0" title="View">
                                   <Eye className="h-4 w-4" />
@@ -1149,104 +1185,6 @@ export default function Students() {
             </TabsContent>
           )}
 
-          {/* Co-Managed Clients Tab */}
-          {isMentor && (
-            <TabsContent value="co_managed">
-              <div className="rounded-xl border border-purple-200 bg-white overflow-hidden">
-                <div className="p-4 bg-gradient-to-r from-purple-50 to-indigo-50 border-b border-purple-200">
-                  <h3 className="text-lg font-semibold flex items-center gap-2 tracking-tight">
-                    <Share2 className="h-5 w-5 text-purple-600" />
-                    Co-Managed Clients ({total.toLocaleString()})
-                  </h3>
-                  <p className="text-sm text-gray-500 mt-1">Clients where you are a co-mentor. Commission is attributed to your deposits only.</p>
-                </div>
-                <Table>
-                  <TableHeader>
-                    <TableRow className="bg-gray-50">
-                      <TableHead className="font-semibold">Client Name</TableHead>
-                      <TableHead className="font-semibold">Code</TableHead>
-                      <TableHead className="font-semibold">CS</TableHead>
-                      <TableHead className="font-semibold">Team</TableHead>
-                      <TableHead className="font-semibold">Course</TableHead>
-                      <TableHead className="font-semibold">Balance</TableHead>
-                      <TableHead className="font-semibold">Enrolled</TableHead>
-                      <TableHead className="font-semibold">Onboarded</TableHead>
-                      <TableHead className="font-semibold">Classes</TableHead>
-                      <TableHead className="font-semibold">Tags</TableHead>
-                      <TableHead className="font-semibold">My Net Deposits</TableHead>
-                      <TableHead className="font-semibold">Primary Net Deposits</TableHead>
-                      <TableHead className="font-semibold">Combined Total</TableHead>
-                      <TableHead className="font-semibold">Co-Mentor Since</TableHead>
-                      <TableHead className="font-semibold text-right">Actions</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {displayStudents.length === 0 ? (
-                      <TableRow>
-                        <TableCell colSpan={15} className="text-center py-8 text-gray-500">
-                          {emptyText('No co-managed clients yet. Send a referral request from a Fund Request to get started.')}
-                        </TableCell>
-                      </TableRow>
-                    ) : (
-                      displayStudents.map((student) => {
-        const _coMentors = Array.isArray(student.co_mentors_details)
-          ? student.co_mentors_details
-          : (() => { try { return JSON.parse(student.co_mentors_details || '[]'); } catch(_) { return []; } })();
-        const myNet = _coMentors.find(cm => cm.mentor_id === currentUser?.id)?.net_deposit_contribution_usd || 0;
-        const combinedNet = _coMentors.reduce((sum, cm) => sum + (cm.net_deposit_contribution_usd || 0), 0);
-        const primaryNet = combinedNet - myNet;
-        const myEntry = _coMentors.find(cm => cm.mentor_id === currentUser?.id);
-                        return (
-                          <TableRow key={student.id} className="cursor-pointer hover:bg-gray-50 transition-colors" onClick={(e) => openStudent(e, student.id)}>
-                            <TableCell className="font-medium">{student.full_name}<NewForYou student={student} me={currentUser.id} /></TableCell>
-                            <TableCell className="font-mono text-sm text-blue-600">{student.student_code || '-'}</TableCell>
-                            <TableCell className="text-sm">{student.primary_mentor_name}</TableCell>
-                            <TableCell className="text-sm">{student.team_name || '-'}</TableCell>
-                            <TableCell className="max-w-[220px] text-sm"><CourseCell student={student} /></TableCell>
-                            <TableCell><BalanceCell student={student} /></TableCell>
-                            <TableCell><EnrolledSwitch student={student} currentUser={currentUser} /></TableCell>
-                            <TableCell><OnboardedSwitch student={student} currentUser={currentUser} /></TableCell>
-                            <TableCell><ClassesCell student={student} /></TableCell>
-                            <TableCell><StudentTagChips student={student} catalog={tagCatalog} /></TableCell>
-                            <TableCell className="text-sm font-semibold text-green-700">${myNet.toLocaleString()}</TableCell>
-                            <TableCell className="text-sm text-gray-600">${primaryNet.toLocaleString()}</TableCell>
-                            <TableCell className="text-sm font-semibold">${combinedNet.toLocaleString()}</TableCell>
-                            <TableCell className="text-sm text-gray-500">
-                              {myEntry?.since ? format(new Date(myEntry.since), 'MMM d, yyyy') : '-'}
-                            </TableCell>
-                            <TableCell className="text-right">
-                              <div className="flex justify-end gap-1">
-                                <CallButton variant="icon" student={student} />
-                                <EditDetailsButton student={student} currentUser={currentUser} />
-                                <Link to={createPageUrl('StudentDetail') + '?id=' + student.id}>
-                                  <Button size="sm" variant="ghost" className="h-8 w-8 p-0" title="View">
-                                    <Eye className="h-4 w-4" />
-                                  </Button>
-                                </Link>
-                                {canDelete && (
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    className="h-8 w-8 p-0 text-red-600 hover:text-red-700 hover:bg-red-50"
-                                    title="Delete"
-                                    onClick={() => handleDeleteStudent(student)}
-                                    disabled={deleteStudentMutation.isPending}
-                                  >
-                                    <Trash2 className="h-4 w-4" />
-                                  </Button>
-                                )}
-                              </div>
-                            </TableCell>
-                          </TableRow>
-                        );
-                      })
-                    )}
-                  </TableBody>
-                </Table>
-                {pager}
-              </div>
-            </TabsContent>
-          )}
 
 
           {/* Open Pool Students Tab */}
@@ -1262,38 +1200,45 @@ export default function Students() {
               <Table>
                 <TableHeader>
                   <TableRow className="bg-gray-50">
-                    <TableHead className="font-semibold">Student Code</TableHead>
-                    <TableHead className="font-semibold">Student</TableHead>
+                    <TableHead className="font-semibold"><SortHead label="Student Code" field="code" value={sortKey} onChange={setSortKey} firstDir="asc" /></TableHead>
+                    <TableHead className="font-semibold"><SortHead label="Student" field="name" value={sortKey} onChange={setSortKey} firstDir="asc" /></TableHead>
                     <TableHead className="font-semibold">Phone</TableHead>
-                      <TableHead className="font-semibold">Course</TableHead>
-                      <TableHead className="font-semibold">Balance</TableHead>
+                    <TableHead className="font-semibold">MT5</TableHead>
+                      <TableHead className="font-semibold"><ColumnHead label="Course" def={defByKey.course} /></TableHead>
+                      <TableHead className="font-semibold"><ColumnHead label="Balance" def={defByKey.balance} /></TableHead>
                     <TableHead className="font-semibold">Status</TableHead>
-                    <TableHead className="font-semibold">Enrolled</TableHead>
-                    <TableHead className="font-semibold">Onboarded</TableHead>
-                      <TableHead className="font-semibold">Classes</TableHead>
+                    <TableHead className="font-semibold"><ColumnHead label="Stage" def={defByKey.stage} facet={facets.meetingStage} /></TableHead>
+                    <TableHead className="font-semibold"><ColumnHead label="Enrolled" def={defByKey.enrolment} /></TableHead>
+                    <TableHead className="font-semibold"><ColumnHead label="Onboarded" def={defByKey.onboarding} /></TableHead>
+                      <TableHead className="font-semibold"><ColumnHead label="Classes" def={defByKey.classes} /></TableHead>
                     <TableHead className="font-semibold">Tags</TableHead>
-                    <TableHead className="font-semibold">Created</TableHead>
+                    <TableHead className="font-semibold"><SortHead label="Created" field="added" value={sortKey} onChange={setSortKey} firstDir="desc" /></TableHead>
                     <TableHead className="font-semibold text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {displayStudents.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={12} className="text-center py-8 text-gray-500">
+                      <TableCell colSpan={14} className="text-center py-8 text-gray-500">
                         {emptyText('No open pool students available')}
                       </TableCell>
                     </TableRow>
                   ) : (
                     displayStudents.map((student) => (
-                      <TableRow key={student.id} className="cursor-pointer hover:bg-gray-50 transition-colors" onClick={(e) => openStudent(e, student.id)}>
+                      <TableRow key={student.id} className={`cursor-pointer transition-colors ${priorityRowClass(student)}`} onClick={(e) => openStudent(e, student.id)}>
                         <TableCell className="font-mono text-sm font-medium text-blue-600">
                           {student.student_code}
+                          <div className="mt-1.5 font-sans"><PriorityPicker student={student} currentUser={currentUser} /></div>
                         </TableCell>
                         <TableCell>
                           <div className="font-medium text-slate-900">{student.full_name}<NewForYou student={student} me={currentUser.id} /></div>
                           {student.email && <div className="text-xs text-slate-500">{student.email}</div>}
+                          <BonusPendingBadge info={student.bonus_pending} student={student} className="mt-1" />
+<BirthdayTag date={student.birth_date} className="mt-1 ml-1" />
+<TouchTag student={student} className="mt-1 ml-1" /><StudentCategoryTags student={student} className="mt-1 ml-1" />
                         </TableCell>
-                        <TableCell className="text-sm font-mono">{student.phone}</TableCell>
+                        <TableCell><div className="text-sm font-mono">{student.phone}</div><div className="mt-1.5"><LanguagePicker student={student} currentUser={currentUser} /></div></TableCell>
+<TableCell className="whitespace-nowrap font-mono text-sm">{student.mt5_primary ? <span title={student.mt5_count > 1 ? `Primary of ${student.mt5_count} MT5 accounts` : "Primary MT5"}>{student.mt5_primary}{student.mt5_count > 1 && <span className="ml-1 font-sans text-[10px] text-gray-400">+{student.mt5_count - 1}</span>}</span> : <span className="text-gray-300">—</span>}</TableCell>
                             <TableCell className="max-w-[220px] text-sm"><CourseCell student={student} /></TableCell>
                             <TableCell><BalanceCell student={student} /></TableCell>
                         <TableCell>
@@ -1301,6 +1246,7 @@ export default function Students() {
                             {student.status}
                           </Badge>
                         </TableCell>
+                        <TableCell>{student.meeting_stage ? <MeetingStageBadge stage={student.meeting_stage} summary={student.meeting_stage_summary} /> : <span className="text-gray-300">—</span>}</TableCell>
                         <TableCell><EnrolledSwitch student={student} currentUser={currentUser} /></TableCell>
                         <TableCell><OnboardedSwitch student={student} currentUser={currentUser} /></TableCell>
                             <TableCell><ClassesCell student={student} /></TableCell>
@@ -1312,6 +1258,7 @@ export default function Students() {
                           <div className="flex justify-end gap-2">
                             <CallButton variant="icon" student={student} />
                             <EditDetailsButton student={student} currentUser={currentUser} />
+                            <StudentRowExtras student={student} currentUser={currentUser} />
                             <Link to={createPageUrl('StudentDetail') + '?id=' + student.id}>
                               <Button size="sm" variant="ghost" className="h-8 w-8 p-0" title="View">
                                 <Eye className="h-4 w-4" />
@@ -1350,88 +1297,6 @@ export default function Students() {
             </div>
           </TabsContent>
 
-          {/* Admin Co-Managed Tab */}
-          {['broker_admin', 'super_admin'].includes(currentUser.app_role) && (
-            <TabsContent value="admin_co_managed">
-              <div className="rounded-xl border border-purple-200 bg-white overflow-hidden">
-                <div className="p-4 bg-gradient-to-r from-purple-50 to-indigo-50 border-b border-purple-200">
-                  <h3 className="text-lg font-semibold flex items-center gap-2 tracking-tight">
-                    <Share2 className="h-5 w-5 text-purple-600" />
-                    Co-Managed Clients ({total.toLocaleString()})
-                  </h3>
-                  <p className="text-sm text-gray-500 mt-1">All co-managed client relationships across all mentors</p>
-                </div>
-                <Table>
-                  <TableHeader>
-                    <TableRow className="bg-gray-50">
-                      <TableHead className="font-semibold">Client Name</TableHead>
-                      <TableHead className="font-semibold">Code</TableHead>
-                      <TableHead className="font-semibold">CS</TableHead>
-                      <TableHead className="font-semibold">Team</TableHead>
-                      <TableHead className="font-semibold">Course</TableHead>
-                      <TableHead className="font-semibold">Balance</TableHead>
-                      <TableHead className="font-semibold">Co-Mentor</TableHead>
-                      <TableHead className="font-semibold">Primary Net Deposits</TableHead>
-                      <TableHead className="font-semibold">Co-Mentor Net Deposits</TableHead>
-                      <TableHead className="font-semibold">Combined Total</TableHead>
-                      <TableHead className="font-semibold">Status</TableHead>
-                      <TableHead className="font-semibold">Enrolled</TableHead>
-                      <TableHead className="font-semibold">Onboarded</TableHead>
-                      <TableHead className="font-semibold">Classes</TableHead>
-                      <TableHead className="font-semibold">Tags</TableHead>
-                      <TableHead className="font-semibold">Co-Mentor Since</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {displayStudents.length === 0 ? (
-                      <TableRow>
-                        <TableCell colSpan={16} className="text-center py-8 text-gray-500">
-                          {emptyText('No co-managed clients found')}
-                        </TableCell>
-                      </TableRow>
-                    ) : (
-                      displayStudents.flatMap((student) => {
-                        let coMentors = [];
-                        try { coMentors = JSON.parse(student.co_mentors_details || '[]'); } catch (_) {}
-                        return coMentors.map((co, idx) => {
-                          const combined = student.net_deposit_usd || 0;
-                          const coNet = co.net_deposit_contribution_usd || 0;
-                          const primaryNet = Math.max(0, combined - coNet);
-                          return (
-                            <TableRow key={`${student.id}-${idx}`} className="cursor-pointer hover:bg-gray-50 transition-colors" onClick={(e) => openStudent(e, student.id)}>
-                              <TableCell className="font-medium">{student.full_name}<NewForYou student={student} me={currentUser.id} /></TableCell>
-                              <TableCell className="font-mono text-sm text-blue-600">{student.student_code || '-'}</TableCell>
-                              <TableCell className="text-sm">{student.primary_mentor_name}</TableCell>
-                              <TableCell className="text-sm">{student.team_name || '-'}</TableCell>
-                            <TableCell className="max-w-[220px] text-sm"><CourseCell student={student} /></TableCell>
-                            <TableCell><BalanceCell student={student} /></TableCell>
-                              <TableCell className="text-sm font-medium text-purple-700">{co.mentor_name}</TableCell>
-                              <TableCell className="text-sm text-gray-700">${primaryNet.toLocaleString()}</TableCell>
-                              <TableCell className="text-sm font-semibold text-green-700">${coNet.toLocaleString()}</TableCell>
-                              <TableCell className="text-sm font-semibold">${combined.toLocaleString()}</TableCell>
-                              <TableCell>
-                                <Badge variant="outline" className={getStatusColor(student.status)}>
-                                  {student.status}
-                                </Badge>
-                              </TableCell>
-                              <TableCell><EnrolledSwitch student={student} currentUser={currentUser} /></TableCell>
-                              <TableCell><OnboardedSwitch student={student} currentUser={currentUser} /></TableCell>
-                            <TableCell><ClassesCell student={student} /></TableCell>
-                              <TableCell><StudentTagChips student={student} catalog={tagCatalog} /></TableCell>
-                              <TableCell className="text-sm text-gray-500">
-                                {co.since ? format(new Date(co.since), 'MMM d, yyyy') : '-'}
-                              </TableCell>
-                            </TableRow>
-                          );
-                        });
-                      })
-                    )}
-                  </TableBody>
-                </Table>
-                {pager}
-              </div>
-            </TabsContent>
-          )}
           </Tabs>
         ) : (
           /* One table — every student they may see; for the Sales role, the ones they closed */
@@ -1445,42 +1310,49 @@ export default function Students() {
             <Table>
               <TableHeader>
                 <TableRow className="bg-gray-50">
-                  <TableHead className="font-semibold">Student Code</TableHead>
-                  <TableHead className="font-semibold">Student</TableHead>
+                  <TableHead className="font-semibold"><SortHead label="Student Code" field="code" value={sortKey} onChange={setSortKey} firstDir="asc" /></TableHead>
+                  <TableHead className="font-semibold"><SortHead label="Student" field="name" value={sortKey} onChange={setSortKey} firstDir="asc" /></TableHead>
                   <TableHead className="font-semibold">Phone</TableHead>
-                  <TableHead className="font-semibold">CS</TableHead>
-                  <TableHead className="font-semibold">Team</TableHead>
-                      <TableHead className="font-semibold">Course</TableHead>
-                      <TableHead className="font-semibold">Balance</TableHead>
+                  <TableHead className="font-semibold">MT5</TableHead>
+                  <TableHead className="font-semibold"><ColumnHead label="CS" def={defByKey.cs} facet={facets.mentor} /></TableHead>
+                  <TableHead className="font-semibold"><ColumnHead label="Team" def={defByKey.team} facet={facets.team} /></TableHead>
+                      <TableHead className="font-semibold"><ColumnHead label="Course" def={defByKey.course} /></TableHead>
+                      <TableHead className="font-semibold"><ColumnHead label="Balance" def={defByKey.balance} /></TableHead>
                   <TableHead className="font-semibold">Status</TableHead>
-                  <TableHead className="font-semibold">Enrolled</TableHead>
-                  <TableHead className="font-semibold">Onboarded</TableHead>
-                      <TableHead className="font-semibold">Classes</TableHead>
+                  <TableHead className="font-semibold"><ColumnHead label="Stage" def={defByKey.stage} facet={facets.meetingStage} /></TableHead>
+                  <TableHead className="font-semibold"><ColumnHead label="Enrolled" def={defByKey.enrolment} /></TableHead>
+                  <TableHead className="font-semibold"><ColumnHead label="Onboarded" def={defByKey.onboarding} /></TableHead>
+                      <TableHead className="font-semibold"><ColumnHead label="Classes" def={defByKey.classes} /></TableHead>
                   <TableHead className="font-semibold">Tags</TableHead>
-                  <TableHead className="font-semibold">Created</TableHead>
+                  <TableHead className="font-semibold"><SortHead label="Created" field="added" value={sortKey} onChange={setSortKey} firstDir="desc" /></TableHead>
                   <TableHead className="font-semibold text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {displayStudents.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={14} className="text-center py-8 text-gray-500">
+                    <TableCell colSpan={16} className="text-center py-8 text-gray-500">
                       {emptyText('No students found')}
                     </TableCell>
                   </TableRow>
                 ) : (
                   displayStudents.map((student) => (
-                    <TableRow key={student.id} className="cursor-pointer hover:bg-gray-50 transition-colors" onClick={(e) => openStudent(e, student.id)}>
+                    <TableRow key={student.id} className={`cursor-pointer transition-colors ${priorityRowClass(student)}`} onClick={(e) => openStudent(e, student.id)}>
                       <TableCell className="font-mono text-sm font-medium text-blue-600">
                         {student.student_code}
+                        <div className="mt-1.5 font-sans"><PriorityPicker student={student} currentUser={currentUser} /></div>
                       </TableCell>
                       <TableCell>
                         <div className="font-medium text-slate-900">{student.full_name}<NewForYou student={student} me={currentUser.id} /></div>
                         {student.email && <div className="text-xs text-slate-500">{student.email}</div>}
+                        <BonusPendingBadge info={student.bonus_pending} student={student} className="mt-1" />
+<BirthdayTag date={student.birth_date} className="mt-1 ml-1" />
+<TouchTag student={student} className="mt-1 ml-1" /><StudentCategoryTags student={student} className="mt-1 ml-1" />
                       </TableCell>
-                      <TableCell className="text-sm font-mono">{student.phone}</TableCell>
+                      <TableCell><div className="text-sm font-mono">{student.phone}</div><div className="mt-1.5"><LanguagePicker student={student} currentUser={currentUser} /></div></TableCell>
+<TableCell className="whitespace-nowrap font-mono text-sm">{student.mt5_primary ? <span title={student.mt5_count > 1 ? `Primary of ${student.mt5_count} MT5 accounts` : "Primary MT5"}>{student.mt5_primary}{student.mt5_count > 1 && <span className="ml-1 font-sans text-[10px] text-gray-400">+{student.mt5_count - 1}</span>}</span> : <span className="text-gray-300">—</span>}</TableCell>
                       <TableCell className="text-sm">{student.primary_mentor_name}</TableCell>
-                      <TableCell className="text-sm">{student.team_name || '-'}</TableCell>
+                      <TableCell className="text-sm">{student.team_name || '-'}<BangaloreBadge location={studentLocationOf(student)} className="ml-1.5" /><DubaiStudBadge student={student} className="ml-1.5" /></TableCell>
                             <TableCell className="max-w-[220px] text-sm"><CourseCell student={student} /></TableCell>
                             <TableCell><BalanceCell student={student} /></TableCell>
                       <TableCell>
@@ -1488,6 +1360,7 @@ export default function Students() {
                           {student.status}
                         </Badge>
                       </TableCell>
+                      <TableCell>{student.meeting_stage ? <MeetingStageBadge stage={student.meeting_stage} summary={student.meeting_stage_summary} /> : <span className="text-gray-300">—</span>}</TableCell>
                       <TableCell><EnrolledSwitch student={student} currentUser={currentUser} /></TableCell>
                       <TableCell><OnboardedSwitch student={student} currentUser={currentUser} /></TableCell>
                             <TableCell><ClassesCell student={student} /></TableCell>
@@ -1499,6 +1372,7 @@ export default function Students() {
                         <div className="flex justify-end gap-1">
                           <CallButton variant="icon" student={student} />
                           <EditDetailsButton student={student} currentUser={currentUser} />
+                          <StudentRowExtras student={student} currentUser={currentUser} />
                           <Link to={createPageUrl('StudentDetail') + '?id=' + student.id}>
                             <Button size="sm" variant="ghost" className="h-8 w-8 p-0" title="View">
                               <Eye className="h-4 w-4" />
@@ -1558,7 +1432,6 @@ export default function Students() {
           open={showTransferDialog}
           onOpenChange={setShowTransferDialog}
           students={selectedStudents}
-          users={users}
           onDone={() => {
             queryClient.invalidateQueries({ queryKey: ['students'] });
             setSelected({});

@@ -5,7 +5,7 @@ import { base44 } from '@/api/base44Client';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Loader2, Phone, PhoneCall, PhoneOff, Smartphone } from 'lucide-react';
-import { LogFollowupDialog, NewFollowupDialog, StageBadge, StatusBadge, fmtDate } from './followupUi';
+import { CLOSED_STAGES, LogFollowupDialog, NewFollowupDialog, StageBadge, StatusBadge, fmtDate, fmtDue } from './followupUi';
 import { dialInfo } from './phone';
 import { useAuth } from '@/lib/AuthContext';
 import { readsClosedOnly } from '@/components/utils/roles';
@@ -54,7 +54,7 @@ export const ONBOARDING_CONNECTED = 'portal:onboarding-call-connected';
 const CallFlowContext = createContext(null);
 export const useCallFlow = () => useContext(CallFlowContext);
 
-const isOpen = (f) => f.followup_status !== 'Closed' && f.stage !== 'Converted' && f.stage !== 'Lost';
+const isOpen = (f) => f.followup_status !== 'Closed' && !CLOSED_STAGES.has(f.stage);
 
 export function CallFlowProvider({ children }) {
   const queryClient = useQueryClient();
@@ -69,6 +69,7 @@ export function CallFlowProvider({ children }) {
     queryClient.invalidateQueries({ queryKey: ['followups'] });
     queryClient.invalidateQueries({ queryKey: ['nav-counts'] });   // the sidebar's today / overdue
     queryClient.invalidateQueries({ queryKey: ['students', 'not-onboarded'] });   // a call's Connected / Not connected there
+    queryClient.invalidateQueries({ queryKey: ['students', 'page'] });   // the Students page's Follow-up today filter
   }, [queryClient]);
 
   const openLog = useCallback((followup) => setLogging(followup), []);
@@ -78,10 +79,18 @@ export function CallFlowProvider({ children }) {
   const startCall = useCallback(async (student, followup = null) => {
     if (!student?.id) return;
     const suggested = student.call_for === 'onboarding' ? 'Onboarding call' : '';
+    // Its category to start with (2026-10-25; the new ones 2026-11-08): a call from Class Completions is a Feedback
+    // Call (class completion), the call after onboarding an Onboarding Call — the CS can pick another.
+    const fromClass = student.call_from === 'class_completion';
+    const category = fromClass ? 'feedback_call' : suggested ? 'onboarding_call' : '';
+    const categorySub = fromClass ? 'class_completion' : '';
     // From the Not onboarded page: the log asks whether the call connected, and a connected one opens the welcome.
     const extra = {
       ...(suggested ? { suggested_outcome: suggested } : {}),
       ...(student.ask_connected ? { ask_connected: true } : {}),
+      ...(category ? { default_category: category } : {}),
+      ...(categorySub ? { default_category_sub: categorySub } : {}),
+      ...(student.call_from ? { call_from: student.call_from } : {}),
     };
     const withOutcome = (f) => ({ ...f, ...extra });
     if (followup && followup.can_edit && isOpen(followup)) {
@@ -94,7 +103,7 @@ export function CallFlowProvider({ children }) {
       const withPhone = (f) => withOutcome({ ...f, phone: f.phone || student.phone });
       if (open.length === 1) setLogging(withPhone(open[0]));
       else if (open.length > 1) setChoosing({ student, followups: open.map(withPhone), canCreate: !!data?.can_create });
-      else if (data?.can_create) setCreating({ student, afterCall: true, outcome: suggested });
+      else if (data?.can_create) setCreating({ student, afterCall: true, outcome: suggested, category, categorySub, from: student.call_from || '' });
       else toast.info(`Calling ${student.full_name || 'the student'} with 3CX`);
     } catch {
       // Dialling already happened; not being able to open the log is not worth an error.
@@ -147,7 +156,7 @@ export function CallFlowProvider({ children }) {
               >
                 <span>
                   <span className="block font-medium text-slate-900">{f.target_outcome}</span>
-                  <span className="text-xs text-slate-500">Next follow-up {fmtDate(f.next_followup_date)}</span>
+                  <span className="text-xs text-slate-500">Next follow-up {fmtDue(f)}</span>
                 </span>
                 <span className="flex items-center gap-1.5"><StageBadge stage={f.stage} /><StatusBadge status={f.followup_status} /></span>
               </button>
@@ -167,6 +176,9 @@ export function CallFlowProvider({ children }) {
         student={creating?.student ? { id: creating.student.id, full_name: creating.student.full_name } : null}
         title={creating?.afterCall ? `Log the call · ${creating.student.full_name}` : null}
         defaultOutcome={creating?.outcome || ''}
+        defaultCategory={creating?.category || ''}
+        defaultCategorySub={creating?.categorySub || ''}
+        from={creating?.from || ''}
         description={creating?.afterCall ? 'No open follow-up for this student yet — open one for this call, then record what they said.' : null}
         onSaved={(id, input) => {
           refresh();
@@ -176,7 +188,7 @@ export function CallFlowProvider({ children }) {
             setLogging({
               id, student_id: s.id, student_name: s.full_name, phone: s.phone, target_outcome: input.targetOutcome,
               stage: 'New', client_said: input.clientSaid || '', notes: input.notes || '', objection_reason: '',
-              converted_date: '', deal_value: null, can_edit: true,
+              converted_date: '', deal_value: null, can_edit: true, category: input.category || creating?.category || '', category_sub: input.categorySub || creating?.categorySub || '',
               ...(s.ask_connected ? { ask_connected: true } : {}),
             });
           }

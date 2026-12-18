@@ -9,9 +9,10 @@ import { buildScopeFilter, applyScope, docMatchesScope } from "../lib/scope";
 import { stampNewStudents, recordCreated, prepareStudentUpdate, recordHistory, type HistoryEntry } from "../students/history";
 import { notifyStudentsGiven } from "../lib/notify";
 import type { TeamIndex } from "../students/teams";
-import { stampFundingForFinance, kickFinanceFunding, financeLock, withFinance, WITH_FINANCE_MESSAGE, bonusRefusal, bonusMissing, dropServerFields } from "../finance/funding";
+import { stampFundingForFinance, kickFinanceFunding, financeLock, withFinance, WITH_FINANCE_MESSAGE, decisionRefusal, bonusMissing, depositReceiptMissing, meetingMentorMissing, dropServerFields, claimResubmit, releaseResubmit, bonusEdit, stampRequestMt5Email, keepRequestMt5Email, tidyStudentMt5Email, mt5EmailOf, MT5_EMAIL_INVALID } from "../finance/funding";
 import { seesClosedOnly, SALES_READ_ONLY } from "../students/closedBy";
 import { keepRequestMt5 } from "../students/mt5";
+import { refreshStudentCsNames } from "../students/csNames";
 
 // The built-in roles the registry policies are written in terms of. Roles
 // created at runtime via Role Management (e.g. "cs_manager") are NOT in this
@@ -192,8 +193,22 @@ export async function createEntity(req: Request, entityName: string): Promise<Re
   // A bonus names the MT5 login and carries the receipt; a sales-close credit is the server's to make.
   if (entityName === "FundingTransaction") {
     dropServerFields(data);
-    const missing = bonusMissing(data);
+    const missing = bonusMissing(data) ?? meetingMentorMissing(data) ?? depositReceiptMissing(data) ?? await (await import("../finance/funding")).studentEmailMissing(data);
     if (missing) return error(missing, 400);
+    // The MT5 email it goes on: as typed, else the student's MT5 email, else their LMS email (2026-11-10).
+    const badMt5Email = await stampRequestMt5Email(data);
+    if (badMt5Email) return error(badMt5Email, 400);
+    // The same course paid in full twice (2026-10-23).
+    const paidTwice = await (await import("../finance/funding")).coursePaidInFullRefusal(data);
+    if (paidTwice) return error(paidTwice, 409);
+    // A rejected request, corrected and sent again: that one claimed, once (finance/funding.ts).
+    const refused = await claimResubmit(data, ctx.user);
+    if (refused) return error(refused.message, refused.status);
+  }
+  // A student's MT5 email: one address, lower-cased (finance/funding.ts).
+  if (entityName === "Student") {
+    const badMt5Email = tidyStudentMt5Email(data);
+    if (badMt5Email) return error(badMt5Email, 400);
   }
   // Attribution
   if (!data.created_by) data.created_by = ctx.user.id;
@@ -211,7 +226,13 @@ export async function createEntity(req: Request, entityName: string): Promise<Re
   // A new deposit request goes to Delta finance for approval (finance/funding.ts).
   const toFinance = entityName === "FundingTransaction" && stampFundingForFinance(data);
 
-  const res = await col(ctx.cfg.collection).insertOne(data as any);
+  let res;
+  try {
+    res = await col(ctx.cfg.collection).insertOne(data as any);
+  } catch (e) {
+    if (entityName === "FundingTransaction") await releaseResubmit(data);
+    throw e;
+  }
   const created = await col(ctx.cfg.collection).findOne({ _id: res.insertedId });
   if (teams && created) {
     await recordCreated([created], ctx.user, "created", teams);
@@ -221,6 +242,8 @@ export async function createEntity(req: Request, entityName: string): Promise<Re
   // The MT5 login it names, kept as the student's — the forms offer it next time (students/mt5.ts).
   if (entityName === "FundingTransaction" && created) {
     await keepRequestMt5(created, { email: ctx.user.email, name: ctx.user.full_name || ctx.user.email }, "funding request");
+    // …and its MT5 email, for a student with none yet.
+    await keepRequestMt5Email(created, { id: ctx.user.id, name: ctx.user.full_name || ctx.user.email || "somebody" });
   }
   return json(serialize(created));
 }
@@ -236,8 +259,15 @@ export async function bulkCreateEntity(req: Request, entityName: string): Promis
   let toInsert = items.map((it) => withTimestamps(stripIncomingId(it), true));
   if (entityName === "FundingTransaction") {
     toInsert.forEach((it) => dropServerFields(it));
-    const missing = toInsert.map((it) => bonusMissing(it)).find(Boolean);
+    const { studentEmailMissing } = await import("../finance/funding");
+    let missing = toInsert.map((it) => bonusMissing(it)).find(Boolean);
+    for (const it of toInsert) missing ??= await studentEmailMissing(it);
+    for (const it of toInsert) missing ??= await stampRequestMt5Email(it);
     if (missing) return error(missing, 400);
+  }
+  if (entityName === "Student") {
+    const badMt5Email = toInsert.map((it) => tidyStudentMt5Email(it)).find(Boolean);
+    if (badMt5Email) return error(badMt5Email, 400);
   }
 
   // Enforce uniqueFields: drop rows that duplicate an existing record OR an
@@ -307,23 +337,72 @@ export async function updateEntity(req: Request, entityName: string, id: string)
   if (entityName === "Student") {
     const existing = await col(ctx.cfg.collection).findOne({ _id: oid });
     if (!existing) return notFound();
+    const badMt5Email = tidyStudentMt5Email(data);
+    if (badMt5Email) return error(badMt5Email, 400);
     history = await prepareStudentUpdate(existing, data, ctx.user);
   }
-  // A deposit Delta finance is deciding is decided there, not here.
+  // A request Delta finance is deciding is decided there, not here.
+  let wasApproved = false;
+  let fundingBefore: any = null;
   if (entityName === "FundingTransaction") {
     const existing = await col(ctx.cfg.collection).findOne({ _id: oid });
     if (!existing) return notFound();
+    fundingBefore = existing;
+    wasApproved = existing.status === "APPROVED";
     dropServerFields(data);
+    if ("mt5_email" in data) {
+      const v = mt5EmailOf(data.mt5_email);
+      if (v === null) return error(MT5_EMAIL_INVALID, 400);
+      data.mt5_email = v;
+    }
     const locked = financeLock(existing, data);
     if (locked) return error(locked, 409);
-    // A bonus: decided by a broker admin or a Super Admin, after finance (finance/funding.ts).
-    const refused = bonusRefusal(existing, data, ctx.user.app_role);
+    // A deposit, a withdrawal or a bonus: decided by a broker admin or a Super Admin (finance/funding.ts).
+    const refused = decisionRefusal(existing, data, ctx.user.app_role);
     if (refused) return error(refused.message, refused.status);
+    // The MT5 bonus of a course payment, changed by the broker admin as they approve (finance/funding.ts bonusEdit).
+    const edited = bonusEdit(existing, data, ctx.user.app_role, ctx.user.id, ctx.user.full_name || ctx.user.email || "");
+    if (edited && "error" in edited) return error(edited.error, 409);
+    if (edited) history.push(edited);
+    // A Bangalore team's bonus is a Bangalore broker admin's (or a Super Admin's) to decide — Dubai's likewise (2026-10-15).
+    if ("status" in data && String(data.status) !== String(existing.status)) {
+      const elsewhere = await (await import("../finance/bonusLocation")).bonusLocationRefusal(existing, ctx.user.id, ctx.user.app_role);
+      if (elsewhere) return error(elsewhere, 403);
+    }
+    // A sales-close bonus is approved once its course is paid in full (the user, 2026-10-17).
+    if (String(data.status ?? "") === "APPROVED" && existing.status !== "APPROVED") {
+      const owing = await (await import("../students/salesBonusPaid")).salesBonusOwedRefusal(existing);
+      if (owing) return error(owing, 409);
+    }
   }
   await col(ctx.cfg.collection).updateOne({ _id: oid }, { $set: data });
+  // A renamed account: its students show the new name (students/csNames.ts, 2026-12-10).
+  if (entityName === "User" && "full_name" in data) await refreshStudentCsNames([String(oid)], true);
   const doc = await col(ctx.cfg.collection).findOne({ _id: oid });
   if (!doc) return notFound();
   await recordHistory(history);
+  // Finance approved it and it is rejected or cancelled here now: finance takes the payment back off (finance/withdrawals.ts).
+  if (fundingBefore) await (await import("../finance/withdrawals")).afterFundingChange(fundingBefore, doc, ctx.user.full_name || ctx.user.email || "");
+  // Approved: its commission, here on the server whichever page or tool approved it (the user, 2026-10-13 — approvals
+  // that never asked for it left CSs on $0). Before answering, so the page's own call after finds it done; once only.
+  if (entityName === "FundingTransaction" && (doc as any).status === "APPROVED") {
+    try { await (await import("../functions/creditCommission")).creditCommissionFor(String(oid)); }
+    catch (err) { console.error("[commission] after approval", err); }
+  }
+  // Approved, then turned back (rejected or cancelled — 2026-10-23): the commission it earned and nobody has been paid
+  // yet is taken back; what was released or paid already stays, marked. The LMS modules it opened stay open (a module
+  // open is never locked again — courses/upgradeLms.ts).
+  if (entityName === "FundingTransaction" && wasApproved && (doc as any).status !== "APPROVED") {
+    try { await (await import("../functions/creditCommission")).reverseCommissionFor(String(oid), ctx.user.full_name ?? ""); }
+    catch (err) { console.error("[commission] after reversal", err); }
+  }
+  // A course paid through a Bonus request, just approved: its LMS modules open as far as it is paid (courses/upgradeLms.ts).
+  const paidCourse = entityName === "FundingTransaction" && (doc as any).type === "BONUS" && (doc as any).status === "APPROVED" && (doc as any).course_payment?.product;
+  if (paidCourse) {
+    const sid = String((doc as any).student_id ?? ""), product = String((doc as any).course_payment.product);
+    setTimeout(() => void import("../courses/upgradeLms").then((m) => (m.upgradeLmsOn() ? m.syncCoursePaymentLms(sid, product) : null))
+      .catch((err) => console.error("[course-lms] after approval", err)), 0);
+  }
   // Given to somebody (from Delta Open Students, a transfer, an admin's edit): tell them.
   if (history.some((h) => h.type === "assigned" || h.type === "mentor_changed")) void notifyStudentsGiven([doc], ctx.user.id);
   return json(serialize(doc));
@@ -338,10 +417,13 @@ export async function deleteEntity(req: Request, entityName: string, id: string)
   if (!oid) return notFound();
   // Finance would be left deciding a request that no longer exists: it is
   // rejected there instead.
-  if (entityName === "FundingTransaction" && withFinance(await col(ctx.cfg.collection).findOne({ _id: oid }))) {
+  const fundingBefore = entityName === "FundingTransaction" ? await col(ctx.cfg.collection).findOne({ _id: oid }) : null;
+  if (entityName === "FundingTransaction" && withFinance(fundingBefore)) {
     return error(WITH_FINANCE_MESSAGE, 409);
   }
   const res = await col(ctx.cfg.collection).deleteOne({ _id: oid });
   if (!res.deletedCount) return notFound();
+  // Finance approved it: its payment comes back off there too (finance/withdrawals.ts).
+  if (fundingBefore) await (await import("../finance/withdrawals")).afterFundingChange(fundingBefore, null, ctx.user.full_name || ctx.user.email || "");
   return json({ ok: true });
 }

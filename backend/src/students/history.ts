@@ -25,12 +25,21 @@ export type HistoryType =
   | "status_changed"
   | "pool_changed"
   | "enrolment_changed"
+  | "priority_changed"
+  | "funding_returned"
   | "made_common"
   | "tag_changed"
   | "details_changed"
   | "onboarding_changed"
   | "payment_link"
-  | "lms_ticket";
+  | "lms_ticket"
+  | "lms_enrolment"    // their LMS enrolment request approved or rejected from here (functions/lmsEnrolmentRequests.ts)
+  | "lms_access"       // put on an LMS course, or its modules opened or locked, from here (functions/lmsCourseAccess.ts)
+  | "course_upgrade"   // their CSE courses entered, or an upgrade started or cancelled (functions/courseUpgrades.ts)
+  | "course_fees"      // a course's money changed in Delta finance, or a balance payment recorded or decided (finance/feeUpdates.ts, finance/enrolmentPayments.ts)
+  | "merged"           // another record of the same student merged into this one (students/merge.ts)
+  | "merge_undone"     // …and that merge undone
+  | "funding_deleted"; // a pending or rejected funding request deleted, here or in Delta Finance (finance/fundingDelete.ts)
 
 export interface HistoryEntry {
   student_id: string;
@@ -76,12 +85,13 @@ export function describePerson(index: TeamIndex, id: unknown, fallbackName: unkn
 // inactivity rule (inactivity.ts) counts from. `common_cs` — the other CSs a
 // student is Common with — only the CS-sheet import sets; `tags` only
 // setStudentTag; `onboarded…` and `onboarding` only setOnboarding; `sales_crm`
-// only finance (finance/students.ts). Never set by a client.
+// only finance (finance/students.ts); `dubai_student` only finance and scripts/dubai-students.ts (it puts their money in
+// the Bangalore books — lib/location.ts moneyLocationOf). Never set by a client.
 const SERVER_OWNED = ["team_id", "team_name", "first_assignee_id", "first_assignee_name", "first_assignee_role", "first_assigned_at", "assigned_at", "common_cs", "tags", "new_for_id", "new_since", "lms_account", "enrolment_manual", "lms_classes",
-  "onboarded", "onboarded_at", "onboarded_by_id", "onboarded_by_name", "onboarding", "sales_crm"];
+  "onboarded", "onboarded_at", "onboarded_by_id", "onboarded_by_name", "onboarding", "sales_crm", "dubai_student"];
 
 /**
- * Before a student is made in Tetra Commission itself (the Students page, or
+ * Before a student is made in CS Portal itself (the Students page, or
  * an import): the team they are stored against and who received them first,
  * both from the mentor they are made with. Nobody yet — they wait in Delta Open
  * Students — and both are set when somebody first takes them.
@@ -106,7 +116,7 @@ export async function stampNewStudents(items: Record<string, any>[], index?: Tea
   return teams;
 }
 
-/** After students are made in Tetra Commission itself: "added by", and who they were given to. */
+/** After students are made in CS Portal itself: "added by", and who they were given to. */
 export async function recordCreated(docs: any[], user: AuthUser, how: "created" | "imported", index: TeamIndex): Promise<void> {
   const entries: HistoryEntry[] = [];
   const who = user.full_name || user.email || "somebody";
@@ -197,6 +207,11 @@ export async function prepareStudentUpdate(existing: any, data: Record<string, a
   }
   if (changed("status")) {
     entries.push({ ...base, type: "status_changed", text: `Status changed from ${existing.status || "none"} to ${data.status || "none"}`, from: existing.status ?? null, to: data.status ?? null });
+  }
+  // Their MT5 email — the one their funding requests go on (2026-11-10); their LMS email stays `email`.
+  if (changed("mt5_email")) {
+    const from = String(existing.mt5_email ?? "").trim(), to = String(data.mt5_email ?? "").trim();
+    entries.push({ ...base, type: "details_changed", text: `Details changed — MT5 email: ${from || "none"} → ${to || "none (their LMS email is used)"}`, from: { mt5_email: from }, to: { mt5_email: to } });
   }
   if (changed("assignment_status") && data.assignment_status === "open_pool") {
     entries.push({ ...base, type: "pool_changed", text: "Moved to Delta Open Students", from: existing.assignment_status ?? null, to: "open_pool" });

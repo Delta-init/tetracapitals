@@ -18,7 +18,7 @@ export const canEditMeetingBy = (user) => MEETING_BY_EDITORS.includes(user?.app_
 export function MeetingByCell({ transaction, user, onEdit }) {
   return (
     <div className="flex items-center gap-1">
-      <span>{transaction.meeting_mentor_name || '-'}</span>
+      <span>{transaction.meeting_mentor_name || (transaction.meeting_mentor_none ? 'None' : '-')}</span>
       {canEditMeetingBy(user) && (
         <Button
           size="sm"
@@ -44,6 +44,7 @@ export default function MeetingByDialog({ transaction, onClose }) {
   const queryClient = useQueryClient();
 
   useEffect(() => { if (transaction) setPick(transaction.meeting_mentor_id || NONE); }, [transaction]);
+  const credited = transaction?.status === 'APPROVED';
 
   const { data: allUsers = [] } = useQuery({
     queryKey: ['users-mentor-options'],
@@ -52,7 +53,7 @@ export default function MeetingByDialog({ transaction, onClose }) {
     enabled: open,
   });
   const options = useMemo(() => allUsers
-    .filter(u => /mentor/.test(String(u.app_role || '')) && u.full_name)
+    .filter(u => /mentor/.test(String(u.app_role || '')) && u.full_name && (u.status !== 'inactive' || u.id === transaction?.meeting_mentor_id))
     .sort((a, b) => String(a.full_name).localeCompare(String(b.full_name)))
     .map(u => ({ value: u.id, label: `${u.full_name} · ${roleLabel(u.app_role)}` })), [allUsers]);
 
@@ -88,9 +89,12 @@ export default function MeetingByDialog({ transaction, onClose }) {
                 options={options}
                 placeholder="Select the mentor who took the meeting"
                 searchPlaceholder="Search mentor by name or role…"
-                noneLabel="— None —"
+                noneLabel="— None (no mentor met the student) —"
                 noneValue={NONE}
               />
+              {credited && (
+                <p className="text-xs text-amber-600">This request is approved — if its commission has been credited, the change is refused until the credits are reversed.</p>
+              )}
             </div>
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={onClose} disabled={save.isPending}>Cancel</Button>

@@ -5,11 +5,14 @@ import type { AuthUser } from "../auth/middleware";
 import { visibleMentorIds, isStudentOf } from "../students/followups";
 import { salesBonusOf } from "./studentFollowups";
 import { recordHistory } from "../students/history";
-import { loadTeams } from "../students/teams";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { sendMail, mailConfigured, type MailAttachment } from "../lib/mailer";
 import { status as whatsAppStatus, sendText, intlNumbers } from "../whatsapp/service";
+import { isCsLike } from "../lib/roles";
+import { loadTeams } from "../students/teams";
+import { locationOfUser } from "../lib/userLocation";
+import type { Location } from "../lib/location";
 
 /* ────────────────────────────────────────────────────────────────────────────
    Onboarding: a student is Onboarded once they have been sent their welcome —
@@ -103,12 +106,7 @@ A short tutorial video covering the LMS features will also be shared with you se
    - For academic support, contact us at academics@deltainstitutions.com or call 971 52 157 0613.
 
 By completing your registration, you confirm your agreement to the terms outlined above.
-
-*Community Channels*
-To foster collaboration and communication, please join our community channels using the links below:
-
-- Student Online Community: https://chat.whatsapp.com/DIXG2tN38ePJGvubmHg63j
-
+{team_community}
 Once again, welcome to Delta Trading Academy. We look forward to your active participation and commitment. Should you have any questions or require further assistance regarding the LMS or your course, please do not hesitate to contact us.
 
 Best regards,
@@ -122,23 +120,58 @@ M: 971 52 419 2022
 www.deltainstitutions.com`;
 
 /**
- * Community channels only one team's students are given (2026-12-17), listed under the Student Online Community.
- * Matched on the team's name without case or spacing, so "Team Wall Street" and "wall street" are the same team.
+ * The Bangalore teams' welcome (the user, 2026-11-25): the same words, with the Bangalore help number and the
+ * Bengaluru signature. Built from the Dubai one, so a change to the shared words reaches both; a part not found stops
+ * the API at start rather than sending Dubai's details to a Bangalore student.
  */
-const TEAM_CHANNELS: { team: string; line: string }[] = [
-  { team: "teamwallstreet", line: "- The Institutional Trading Room: https://chat.whatsapp.com/EME3zGnYvYyDY1DNUdD3em" },
-];
-const teamKey = (team: unknown) => {
-  const k = String(team ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
-  return k.startsWith("team") ? k : `team${k}`;
-};
-const COMMUNITY = "- Student Online Community: https://chat.whatsapp.com/DIXG2tN38ePJGvubmHg63j";
+const DUBAI_HELP = "or call 971 52 157 0613.";
+const DUBAI_SIGNATURE = WELCOME.slice(WELCOME.indexOf("Academic Department\nDelta International"));
+const BANGALORE_SIGNATURE = `Academic Department
+RBL Bank Ltd - Prestige Towers, 412A,4th floor, Residency Rd, Shanthala Nagar, Ashok Nagar, Bengaluru, Karnataka 560025
+M: +91 80507 38877
+M: +91 91872 36408
 
-/** The welcome for this student, on `team` — the email (subject, message) and the WhatsApp (the same message). */
-function welcome(s: any, team: unknown = s?.team_name) {
+https://www.deltainstitutions.com`;
+if (!WELCOME.includes(DUBAI_HELP) || !DUBAI_SIGNATURE.startsWith("Academic Department")) throw new Error("Onboarding welcome: the Bangalore version could not be made");
+const WELCOME_BANGALORE = WELCOME.replace(DUBAI_HELP, "or call +91 63667 80102").replace(DUBAI_SIGNATURE, BANGALORE_SIGNATURE);
+
+/**
+ * Each team's own WhatsApp community, by its name (the user, 2026-10-27). The welcome carries the link of the
+ * student's team — the link only, never the team's name; a team not here (Bangalore, none) gets no extra line.
+ */
+const TEAM_COMMUNITIES: [RegExp, string][] = [
+  [/money\s*heist/i, "https://chat.whatsapp.com/L8VA47toxll8DDovyITOLF"],
+  [/wall\s*street/i, "https://chat.whatsapp.com/K8wtJeEY86k8nR7nARm4Nk"],
+  [/gladiator/i, "https://chat.whatsapp.com/GLyHhwKbEpq5uJbxE10t9Q"],
+  [/exp[ae]ndable/i, "https://chat.whatsapp.com/HeET0BqUgbjJxuqbWvHlLk"],
+];
+/**
+ * Further channels only one team's students are given, after their team community (the user, 2026-12-17: Team Wall
+ * Street's onboarding also carries The Institutional Trading Room). Each line as it reads in the welcome.
+ */
+const TEAM_EXTRA_CHANNELS: [RegExp, string[]][] = [
+  [/wall\s*street/i, ["- The Institutional Trading Room: https://chat.whatsapp.com/EME3zGnYvYyDY1DNUdD3em"]],
+];
+/** The student's team: their CS's team now, else the team stored on them; "" for none. */
+async function teamNameOf(s: any): Promise<string> {
+  const team = s.primary_mentor_id ? (await loadTeams()).teamOf(s.primary_mentor_id) : null;
+  return String(team?.name || s.team_name || "");
+}
+/** That team's community link; "" for none. */
+const teamCommunityFor = (team: string) => TEAM_COMMUNITIES.find(([re]) => re.test(team))?.[1] ?? "";
+/** That team's further channels, as welcome lines; [] for none. */
+const teamExtraChannelsFor = (team: string) => TEAM_EXTRA_CHANNELS.find(([re]) => re.test(team))?.[1] ?? [];
+
+/** The welcome for this student — the email (subject, message) and the WhatsApp (the same message). */
+function welcome(s: any, teamCommunity = "", location: Location = "dubai", extraChannels: string[] = []) {
   const name = firstName(s.full_name);
-  const extra = TEAM_CHANNELS.filter((c) => c.team === teamKey(team)).map((c) => c.line);
-  const message = WELCOME.replace("{name}", name || "Student").replace(COMMUNITY, [COMMUNITY, ...extra].join("\n"));
+  const lines = [...(teamCommunity ? [`- Your Team Community: ${teamCommunity}`] : []), ...extraChannels];
+  const message = (location === "bangalore" ? WELCOME_BANGALORE : WELCOME).replace("{name}", name || "Student")
+    // Only the team's own community (the user, 2026-11-05: the two general ones are gone), and its team's further
+    // channels; none of them, no section.
+    .replace("{team_community}", lines.length
+      ? `\n*Community Channels*\nTo foster collaboration and communication, please join ${lines.length > 1 ? "using the links below" : "your team community using the link below"}:\n\n${lines.join("\n")}\n`
+      : "");
   return { subject: `Welcome to Delta Trading Academy${name ? `, ${name}` : ""}!`, body: message, text: message };
 }
 
@@ -164,6 +197,7 @@ const row = (mark: string, html: string, indent: number) =>
   `<td style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.6;color:${INK}">${html}</td></tr></table>`;
 /** The message as an email: *titles* on their own line as headings, "1." and "-" lines as lists, the rest as paragraphs. */
 function asHtml(text: string, subject: string): string {
+  const communityLink = TEAM_COMMUNITIES.map(([, link]) => link).find((link) => text.includes(link));
   const blocks: string[] = [];
   for (const para of text.replace(/\r/g, "").split(/\n{2,}/)) {
     const lines = para.split("\n").filter((l) => l.trim());
@@ -192,6 +226,10 @@ function asHtml(text: string, subject: string): string {
     `<tr><td align="center" style="padding:28px 24px 22px">${logo}</td></tr>` +
     `<tr><td style="height:4px;line-height:4px;font-size:0;background-color:#22d3ee;background-image:linear-gradient(90deg,#22d3ee,#6ee7b7)">&nbsp;</td></tr>` +
     `<tr><td style="padding:26px 32px 12px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.6;color:${INK}">${blocks.join("")}</td></tr>` +
+    // "Join the community" — the team's, when the message (as sent, maybe edited) still names it (2026-11-05).
+    (communityLink
+      ? `<tr><td align="center" style="padding:4px 32px 26px"><a href="${communityLink}" style="display:inline-block;padding:12px 26px;border-radius:999px;background:#16a34a;color:#ffffff;font-family:Arial,Helvetica,sans-serif;font-size:15px;font-weight:700;text-decoration:none">Join the community on WhatsApp</a></td></tr>`
+      : "") +
     `<tr><td align="center" style="padding:16px 32px 22px;border-top:1px solid #e2e8f0;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.5;color:${MUTED}">` +
     `Delta International Trading Academy · Al Qusais, Dubai · <a href="https://www.deltainstitutions.com" style="color:${TEAL}">www.deltainstitutions.com</a></td></tr>` +
     `</table></td></tr></table></body></html>`;
@@ -199,19 +237,19 @@ function asHtml(text: string, subject: string): string {
 /** The email's plain-text part: the message without the *stars*. */
 const asText = (text: string) => text.replace(/\*([^*\n]+)\*/g, "$1");
 /** The welcome and its email, for tests and previews. */
-export const onboardingEmail = { welcome, asHtml, asText, logo: LOGO };
+export const onboardingEmail = { welcome, asHtml, asText, logo: LOGO, teamCommunityFor, teamExtraChannelsFor };
 
 /** POST /api/functions/getOnboardingDraft { studentId } — what the Onboarding window opens with. */
 export async function getOnboardingDraft(req: Request, user: AuthUser): Promise<Response> {
   const body: any = await req.json().catch(() => ({}));
   const s = await studentFor(body, user);
   if (s instanceof Response) return s;
-  // The team stored on the student, or — on one stored before teams were — their CS's team now.
-  const team = s.team_name || (s.primary_mentor_id ? (await loadTeams()).teamOf(s.primary_mentor_id)?.name : "") || "";
-  const w = welcome(s, team);
+  // Bangalore or Dubai: the student's CS's team; no CS, the sender's (2026-11-25).
+  const team = await teamNameOf(s);
+  const w = welcome(s, teamCommunityFor(team), await locationOfUser(s.primary_mentor_id || user.id), teamExtraChannelsFor(team));
   const emails = String(s.email ?? "").match(/[^\s,;<>]+@[^\s,;<>]+\.[^\s,;<>]+/g) ?? [];
   const numbers = intlNumbers(s.phone);
-  const whatsAppWhyNot = user.app_role !== "cs" ? "WhatsApp goes from a CS's own WhatsApp — only a CS can send it"
+  const whatsAppWhyNot = !isCsLike(user.app_role) ? "WhatsApp goes from a CS's own WhatsApp — only a CS or CS Manager can send it"
     : whatsAppStatus(user.id).status !== "connected" ? "Your WhatsApp is not linked — link it on the WhatsApp page" : "";
   return json({
     onboarded: s.onboarded === true,
@@ -260,14 +298,14 @@ export async function setOnboarding(req: Request, user: AuthUser): Promise<Respo
     else if (!subject || !message) failed.email = "The email needs a subject and a message";
     else {
       const r = await sendMail({ to, subject, text: asText(message), html: asHtml(message, subject), fromName: "Delta Institutions", replyTo: user.email || undefined,
-        ...(LOGO ? { attachments: [LOGO] } : {}) });
+        ...(LOGO ? { attachments: [LOGO] } : {}), log: { kind: "Onboarding welcome", byId: user.id, byName: by, studentId: String(s._id) } });
       if (r.ok) sent.email = { to, subject, at: now, message_id: r.messageId };
       else failed.email = r.error;
     }
   }
   if (whatsapp) {
     const to = String(whatsapp.to ?? "").trim().slice(0, 40), text = String(whatsapp.text ?? "").trim().slice(0, 4000);
-    if (user.app_role !== "cs") failed.whatsapp = "WhatsApp goes from a CS's own WhatsApp — only a CS can send it";
+    if (!isCsLike(user.app_role)) failed.whatsapp = "WhatsApp goes from a CS's own WhatsApp — only a CS or CS Manager can send it";
     else if (!to || !text) failed.whatsapp = "WhatsApp needs a number and a message";
     else {
       try {

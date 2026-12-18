@@ -7,16 +7,18 @@ import type { AuthUser } from "../auth/middleware";
    "Meeting By" on a funding request, changed after it was made (2026-12-17).
 
      POST /api/functions/setFundingMeetingMentor { id, meetingMentorId }
-          meetingMentorId: a mentor's user id, or null / "" to clear it
+          meetingMentorId: a mentor's user id, or null / "" for None — nobody met the student
 
-   Only "Meeting By" (meeting_mentor_id / meeting_mentor_name) changes — the
-   amount, status and everything else stay as they are. A CS Manager or a Super
-   Admin may change it, on any request. The mentor must be a mentor (any role
-   with "mentor" in it), the same people the request form offers. Each change
-   is written to the log, before and after.
+   Only who conducted the meeting changes (meeting_mentor_id / _name / _none) — the amount, status and everything else
+   stay as they are. A CS Manager or a Super Admin may change it, on any request. The mentor must be a mentor (any role
+   with "mentor" in it), the same people the request form offers. Each change is written to the log, before and after.
 
-   A deposit already sent to Delta finance keeps the name it was sent with
-   there; this changes the portal's record.
+   The meeting mentor is paid on a course payment (functions/creditCommission.ts, meeting_mentor_pct), and that is
+   worked out once, when the request is credited. So once a request has commission credited it is refused here — the
+   share would stay with the mentor it was credited to; that needs the credits reversed first. A different mentor
+   also drops the request's meeting link (meeting_link): it named one of the old mentor's meetings.
+
+   A deposit already sent to Delta finance keeps the name it was sent with there; this changes the portal's record.
 ──────────────────────────────────────────────────────────────────────────── */
 
 export const MEETING_MENTOR_EDITORS = ["super_admin", "cs_manager"];
@@ -42,15 +44,22 @@ export async function setFundingMeetingMentor(req: Request, caller: AuthUser): P
     mentorId = String(mentor._id);
     mentorName = String(mentor.full_name ?? "") || null;
   }
+  const none = !mentorId;
 
-  if ((before.meeting_mentor_id ?? null) === mentorId) {
-    return json({ ok: true, unchanged: true, transaction: serialize(before) });
+  const sameNow = (before.meeting_mentor_id ?? null) === mentorId && (before.meeting_mentor_none === true) === none;
+  if (sameNow) return json({ ok: true, unchanged: true, transaction: serialize(before) });
+
+  const credited = await col("commission_credits").countDocuments({ transaction_id: String(oid), loyalty: { $ne: true } });
+  if (credited > 0) {
+    return error(`Commission has already been credited on this request${before.meeting_mentor_name ? ` — the meeting share went to ${before.meeting_mentor_name}` : ""}. Reverse its credits before changing who took the meeting.`, 409);
   }
 
   const now = new Date().toISOString();
+  const mentorChanged = (before.meeting_mentor_id ?? null) !== mentorId;
   await col("funding_transactions").updateOne({ _id: oid }, {
     $set: {
-      meeting_mentor_id: mentorId, meeting_mentor_name: mentorName,
+      meeting_mentor_id: mentorId, meeting_mentor_name: mentorName, meeting_mentor_none: none,
+      ...(mentorChanged ? { meeting_link: null } : {}),
       updated_date: now, last_edited_by_id: caller.id, last_edited_by_name: caller.full_name, last_edited_at: now,
     },
   });
@@ -62,7 +71,13 @@ export async function setFundingMeetingMentor(req: Request, caller: AuthUser): P
     entity_id: String(oid),
     details: JSON.stringify({
       student: before.student_name, student_code: before.student_code,
-      changes: { meeting_mentor_name: { before: before.meeting_mentor_name ?? null, after: mentorName } },
+      changes: {
+        meeting_mentor_name: {
+          before: before.meeting_mentor_none === true ? "None" : before.meeting_mentor_name ?? null,
+          after: none ? "None" : mentorName,
+        },
+        ...(mentorChanged && before.meeting_link ? { meeting_link: { before: before.meeting_link, after: null } } : {}),
+      },
     }),
     success: true,
     created_date: now,

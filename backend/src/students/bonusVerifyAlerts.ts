@@ -31,7 +31,7 @@ const daytime = (now: number) => {
 /** Who decides a sales-close bonus: every active broker admin and Super Admin, test users aside. */
 export async function bonusVerifiers(): Promise<string[]> {
   const users = (await col("users")
-    .find({ app_role: { $in: ["broker_admin", "super_admin"] }, status: { $ne: "inactive" } }, { projection: { email: 1, is_test: 1 } })
+    .find({ app_role: { $in: ["broker_admin", "broker_mt5_desk", "super_admin"] }, status: { $ne: "inactive" } }, { projection: { email: 1, is_test: 1 } })
     .toArray()) as any[];
   return users.filter((u) => !u.is_test && !TEST_EMAIL.test(String(u.email ?? ""))).map((u) => String(u._id));
 }

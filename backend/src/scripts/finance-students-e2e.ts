@@ -12,7 +12,9 @@
  *   - the same invoice twice is one student, even when both arrive at once;
  *   - an email already here is left exactly as it is and uses up no turn;
  *   - codes continue the Students page's own STU-NNNN sequence;
- *   - finance can ask who looks after the students it sent (CS and CS team, live).
+ *   - finance can ask who looks after the students it sent (CS and CS team, live);
+ *   - the academy picked at the close: Bangalore with no Bangalore team waits in Open Students, Dubai's round untouched.
+ *   - a made-up email (noemail@gmail.com) matches nobody: each client is their own student, told to get the real one.
  *
  * Run through ./test-finance-students.sh (throwaway mongod, the API — no .env).
  * Refuses anything but a scratch database on 127.0.0.1.
@@ -223,6 +225,19 @@ const [p, q] = await Promise.all([send(enrolment()), send(enrolment())]);
 check("two new students at the same moment take the next two turns, not the same one",
   JSON.stringify([p.body?.data?.teamName, q.body?.data?.teamName].sort()) === JSON.stringify(["Chief Four", "Chief Three"]),
   `${p.body?.data?.teamName} / ${q.body?.data?.teamName}`);
+// The academy picked at the close (2026-10-10; lib/location.ts): every team here is Dubai's, so a close for the
+// Bangalore academy waits in Open Students — through the live route — and Dubai's round is not touched.
+const dubaiTurn = async () => ((await db.collection("counters").findOne({ _id: "finance_student_team_turn" as any })) as any)?.last_key;
+const turnBefore = await dubaiTurn();
+r = await send(enrolment({ crm: "delta", academy: "bangalore" }));
+const blr = await db.collection("students").findOne({ student_code: r.body?.data?.studentCode }) as any;
+check("a close for the Bangalore academy with no Bangalore team: Delta Open Students, stored Bangalore, Dubai's round untouched",
+  r.body?.data?.created === true && r.body?.data?.assignment === "open_pool" && blr?.location === "bangalore" && !blr?.primary_mentor_id && (await dubaiTurn()) === turnBefore,
+  JSON.stringify(r.body));
+r = await send(enrolment({ crm: "banglore", academy: "dubai" }));
+check("…and one for Dubai (even from the Banglore CRM) takes Dubai's next turn, tagged Banglore CRM",
+  r.body?.data?.assignment === "assigned" && !!r.body?.data?.teamName && ((await db.collection("students").findOne({ student_code: r.body?.data?.studentCode })) as any)?.sales_crm === "banglore",
+  JSON.stringify(r.body));
 await db.collection("users").updateMany({ app_role: { $in: ["chief_mentor", "senior_mentor"] } }, { $set: { status: "inactive" } });
 r = await send(enrolment());
 const pooled = await db.collection("students").findOne({ student_code: r.body?.data?.studentCode }) as any;
@@ -346,6 +361,92 @@ step("Who looks after them — finance asking, for the sales CRMs' My Enrolments
   check("Case 3 — not a JSON object: refused", (await call("POST", "/api/v1/integrations/finance/students/lookup", ["STU-1"], { "x-finance-secret": SECRET })).status === 400);
   check("Case 4 — no secret, or a wrong one: refused",
     (await lookup({ codes: [looked.student_code] }, null)).status === 401 && (await lookup({ codes: [looked.student_code] }, "wrong-secret")).status === 401);
+}
+
+/* The bonus's currency (the user, 2026-10-12): a sales CRM's bonus that came with none is USD; one typed in finance keeps the fee's. */
+{
+  const feeOf = async (e: { invoiceId: string }) => ((await db.collection("students").findOne({ finance_invoice_id: e.invoiceId })) as any)?.course_fees?.[0];
+  const noCur = enrolment({ crm: "delta", feeSummary: { ...fees, bonus: { given: true, amountMinor: 50_000 } } });
+  await send(noCur);
+  let f = await feeOf(noCur);
+  check("Bonus — a sales CRM's bonus sent with no currency is kept as USD, the amount as sent", f?.bonus_currency === "USD" && f?.bonus_minor === 50_000, JSON.stringify(f));
+  const aed = enrolment({ crm: "remote", feeSummary: { ...fees, bonus: { given: true, amountMinor: 50_000, currency: "AED" } } });
+  await send(aed);
+  f = await feeOf(aed);
+  check("Bonus — one finance labels keeps its label", f?.bonus_currency === "AED", JSON.stringify(f));
+  const typed = enrolment({ feeSummary: { ...fees, bonus: { given: true, amountMinor: 50_000 } } });
+  await send(typed);
+  f = await feeOf(typed);
+  check("Bonus — one typed in finance (no CRM) gets no label: the fee's currency, as before", f && !("bonus_currency" in f), JSON.stringify(f));
+}
+
+step("Collected by counsellor, recorded, and each payment's receipt (2026-10-12)");
+{
+  const feeOf = async (e: { invoiceId: string }) => ((await db.collection("students").findOne({ finance_invoice_id: e.invoiceId })) as any)?.course_fees?.[0];
+  const paidFees = {
+    currency: "AED", feeMinor: 225_000, paidMinor: 225_000, balanceMinor: 0,
+    declaredPaidMinor: 225_000, declaredPaymentMethod: "tabby", recordedPaidMinor: 0,
+    declaredPayments: [
+      { method: "tabby", amountMinor: 200_000, paidOn: "2026-10-09", receipt: { url: "https://files.test/r1.pdf", name: "tabby.pdf" } },
+      { method: "cash", amountMinor: 25_000, paidOn: "2026-10-09", receipt: { url: "javascript:alert(1)", name: "bad" } },
+    ],
+  };
+  const m = enrolment({ crm: "delta", feeSummary: paidFees });
+  await send(m);
+  let f: any = await feeOf(m);
+  check("collected by counsellor and how, recorded, kept", f?.collected_minor === 225_000 && f?.collected_method === "tabby" && f?.recorded_minor === 0, JSON.stringify(f));
+  check("each payment with its receipt — a link that isn't a web address dropped", f?.declared_payments?.length === 2 && f.declared_payments[0].receipt_url === "https://files.test/r1.pdf" && f.declared_payments[1].receipt_url === "", JSON.stringify(f?.declared_payments));
+  check("the receipt: the first payment's, when finance sent no single one", f?.receipt_url === "https://files.test/r1.pdf" && f?.receipt_name === "tabby.pdf");
+  // The same invoice sent again (a retry): the receipts and collection brought up to date — never the money, which
+  // finance's fee updates keep current; once.
+  await send({ ...m, feeSummary: { ...paidFees, paidMinor: 1, balanceMinor: 1, declaredPayments: [{ method: "tabby", amountMinor: 225_000, paidOn: "2026-10-09", receipt: { url: "https://files.test/r2.pdf", name: "r2.pdf" } }] } });
+  f = await feeOf(m);
+  const s: any = await db.collection("students").findOne({ email: m.email });
+  // The receipt follows finance's newer one (2026-10-30: a receipt replaced in finance used to leave the dead old link here).
+  check("sent again: the declared payments and the receipt updated, the money left as it was, one fee for the invoice", f?.declared_payments?.[0]?.receipt_url === "https://files.test/r2.pdf"
+    && f?.paid_minor === 225_000 && f?.receipt_url === "https://files.test/r2.pdf" && s.course_fees.filter((x: any) => x.invoice_id === m.invoiceId).length === 1, JSON.stringify(f));
+  // Finance's fee update with the same picture (its backfill): recorded, collected and the receipts.
+  const upd = (over: Record<string, unknown>) => call("POST", "/api/v1/integrations/finance/fee-updates", {
+    invoiceId: m.invoiceId, invoiceNumber: m.invoiceNumber, email: m.email, course: "x", currency: "AED", totalMinor: 225_000, paidMinor: 225_000, balanceMinor: 0,
+    status: "paid", nextDueOn: null, payments: [{ amountMinor: 225_000, paidOn: "2026-10-10", method: "Tabby" }], updatedAt: new Date().toISOString(), ...over,
+  }, { "x-finance-secret": SECRET });
+  let r: any = await upd({ declaredPaidMinor: 225_000, declaredPaymentMethod: "tabby", declaredPayments: [{ method: "tabby", amountMinor: 225_000, paidOn: "2026-10-09", receipt: { url: "https://files.test/r3.pdf", name: "r3.pdf" } }] });
+  f = await feeOf(m);
+  check("a fee update with the declared side: recorded = what accounts recorded, collected and receipts kept — the receipt finance's newest", r.status === 200 && f?.recorded_minor === 225_000 && f?.collected_minor === 225_000
+    && f?.declared_payments?.[0]?.receipt_url === "https://files.test/r3.pdf" && f?.receipt_url === "https://files.test/r3.pdf" && f?.payments?.[0]?.method === "Tabby", JSON.stringify(f));
+  r = await upd({ updatedAt: new Date(Date.now() + 1000).toISOString() });
+  f = await feeOf(m);
+  check("an older finance's fee update (no declared side): collected and receipts left as they are", r.status === 200 && f?.collected_minor === 225_000 && f?.declared_payments?.[0]?.receipt_url === "https://files.test/r3.pdf", JSON.stringify(f));
+  // An older finance — none of it: as before.
+  const old = enrolment({ feeSummary: fees });
+  await send(old);
+  f = await feeOf(old);
+  check("an older finance: none of the new fields", f && !("collected_minor" in f) && !("declared_payments" in f), JSON.stringify(f));
+}
+
+
+step("A made-up email (noemail@gmail.com, 2026-10-29): two clients closed with it arrive as two students, never one");
+{
+  const najad = enrolment({ email: "noemail@gmail.com", name: "najad ahmed", phone: "+971561727508", feeSummary: { feeMinor: 225_000, paidMinor: 225_000, balanceMinor: 0, bonusGiven: true, bonusMinor: 50_000, bonusCurrency: "USD", currency: "AED" } });
+  const lebbie = enrolment({ email: "NoEmail@Gmail.com", name: "mohammed lebbie", phone: "+971553162783" });
+  const a = await send(lebbie), b = await send(najad);
+  const sa: any = await db.collection("students").findOne({ finance_invoice_id: lebbie.invoiceId });
+  const sb: any = await db.collection("students").findOne({ finance_invoice_id: najad.invoiceId });
+  check("Case 1 — each is a new student of their own (created, not \"already here by email\")",
+    a.status === 200 && b.status === 200 && a.body.data?.created === true && b.body.data?.created === true && sa && sb && String(sa._id) !== String(sb._id),
+    JSON.stringify([a.body, b.body]));
+  check("…Najad's invoice and its bonus are on Najad, not on Lebbie",
+    (sb?.course_fees ?? []).some((f: any) => f.invoice_id === najad.invoiceId) && !(sa?.course_fees ?? []).some((f: any) => f.invoice_id === najad.invoiceId),
+    JSON.stringify([sa?.course_fees, sb?.course_fees]));
+  const h: any = await db.collection("student_history").findOne({ student_id: String(sb?._id), type: "arrived" });
+  check("Case 2 — the CS is told: in the notes and the arrival line, ask the client for their own email",
+    /The email noemail@gmail\.com is made up — ask the client for their own/.test(sb?.notes ?? "") && /is made up/.test(h?.text ?? ""), JSON.stringify([sb?.notes, h?.text]));
+  const real = enrolment({ email: "real.client@e2e-finance.test", name: "Real Client" });
+  await send(real);
+  const second = enrolment({ email: "real.client@e2e-finance.test", name: "Real Client", invoiceId: new ObjectId().toString() });
+  const c = await send(second);
+  check("Case 2 — a real email is still matched: a second course of the same client joins them (\"email\")",
+    c.status === 200 && c.body.data?.created === false && c.body.data?.existing === "email", JSON.stringify(c.body));
 }
 
 await db.dropDatabase();

@@ -13,6 +13,7 @@ import { config } from "../config";
 import { col } from "../db";
 import { toObjectId } from "../lib/id";
 import { push } from "../lib/notify";
+import { noteWhatsAppSent } from "../students/touch";
 import { asVoiceNote, VOICE_MIME } from "./voice";
 
 /* ────────────────────────────────────────────────────────────────────────────
@@ -152,6 +153,8 @@ interface Saved { id: string; chat: string }
 async function store(doc: Record<string, unknown>): Promise<Saved | null> {
   try {
     const res = await col("whatsapp_messages").insertOne({ ...doc, created_date: new Date().toISOString() });
+    // A message sent to a student — from here or from the phone — is contact (students/touch.ts "Nothing done").
+    if (doc.direction === "out" && Array.isArray(doc.student_ids)) await noteWhatsAppSent((doc.student_ids as unknown[]).map((id) => ({ id, at: String(doc.at ?? "") })));
     return { id: String(res.insertedId), chat: String(doc.chat) };
   } catch (err: any) {
     if (err?.code === 11000) return null;   // the same WhatsApp message again (a reconnect replays them)
@@ -195,6 +198,10 @@ async function receive(owner: { id: string; name: string }, sock: WASocket, msg:
     media: media ? { type: media.type, mime: media.mime, file_name: media.fileName, file: saved?.file ?? "", size: saved?.size ?? 0 } : null,
     at: new Date(ts > 0 ? ts * 1000 : Date.now()).toISOString(),
   });
+  // A YES or NO to a program's message (students/programNotices.ts) — loaded when needed, it sends through here.
+  if (kept && !fromMe && body && students.length) {
+    void import("../students/programNotices").then((m) => m.onWhatsAppReply(owner.id, students, body)).catch((err) => console.error("[whatsapp] program reply", err));
+  }
   // A new message to the CS: a push to their phone and computer (the WhatsApp page keeps the count, so no bell).
   if (kept && !fromMe) {
     const sid = toObjectId(students[0] ?? "");
@@ -237,7 +244,7 @@ export async function connect(userId: string): Promise<void> {
     ...(version ? { version } : {}),
     auth: state,
     logger,
-    browser: ["Tetra Commission", "Chrome", "1.0.0"],
+    browser: ["CS Portal", "Chrome", "1.0.0"],
     markOnlineOnConnect: false,   // the phone keeps its notifications
     syncFullHistory: false,
     generateHighQualityLinkPreview: false,
@@ -334,11 +341,12 @@ async function keepSent(owner: { id: string; name: string }, to: { jid: string; 
   });
 }
 
-export async function sendText(owner: { id: string; name: string }, chat: string, text: string) {
+/** `by`: who pressed Send, when it isn't the WhatsApp's owner (a join link sent from the student's CS's, 2026-10-29). */
+export async function sendText(owner: { id: string; name: string }, chat: string, text: string, by: { id: string; name: string } = owner) {
   const sock = connected(owner.id);
   const to = await target(sock, chat);
   const sent = await sock.sendMessage(to.jid, { text });
-  return keepSent(owner, to, chat, sent?.key?.id ?? "", text, owner, null);
+  return keepSent(owner, to, chat, sent?.key?.id ?? "", text, by, null);
 }
 
 /**

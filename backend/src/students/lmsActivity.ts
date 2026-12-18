@@ -4,7 +4,7 @@ import { callLms, lmsConfigured } from "../lib/lms";
 import { sendMail, type SendResult } from "../lib/mailer";
 import { notify } from "../lib/notify";
 import { toObjectId } from "../lib/id";
-import { keepClassCompletion, sendDueClassNotices, type LmsClass } from "./classCompletions";
+import { keepClassCompletion, sendDueClassNotices, withdrawClassCompletion, type LmsClass } from "./classCompletions";
 
 /* ────────────────────────────────────────────────────────────────────────────
    A student's LMS help desk and class assignments, told to their CS.
@@ -38,8 +38,12 @@ import { keepClassCompletion, sendDueClassNotices, type LmsClass } from "./class
 ──────────────────────────────────────────────────────────────────────────── */
 
 const EVERY_MS = 2 * 60_000;
-/** Asked again each run: a write the LMS finished late, or a clock that drifted, is still caught. */
+/** Asked again each run: a write the LMS finished late, or a clock that drifted, is still caught. Not after an answer
+    the LMS cut short (`more`): then from exactly where it stopped — else a burst of more than a page at one moment is
+    asked for again and again, and nothing after it ever comes (27–29 Oct 2026). */
 const OVERLAP_MS = 5 * 60_000;
+/** The most the LMS sends in one answer (its MAX_EVENTS). */
+const LMS_PAGE = 1000;
 const LEASE_MS = 5 * 60_000;            // one run at a time, however many API processes
 const SETTINGS_ID = "lms_activity";
 const MAIL_TRIES = 3;
@@ -48,7 +52,7 @@ const MAIL_BATCH = 50;
 /** One thing a student did, as the LMS reports it. */
 export interface LmsActivity {
   key: string;
-  type: "ticket_opened" | "ticket_reply" | "assignment_submitted" | "assignment_reviewed" | "class_attended";
+  type: "ticket_opened" | "ticket_reply" | "assignment_submitted" | "assignment_reviewed" | "class_attended" | "class_unattended";
   at: string;
   student: { lmsUserId: string; email: string; name: string };
   ticket?: { id: string; subject: string; category: string; status: string; message: string };
@@ -57,6 +61,8 @@ export interface LmsActivity {
     attempt: number; status: string; decision?: "approved" | "rejected"; reason?: string;
   };
   class?: LmsClass;
+  /** A seat marked missed or cancelled after all (class_unattended, 2026-10-23). */
+  booking?: { id: string; status: string; classId: string };
 }
 
 export interface LmsActivityRun {
@@ -70,6 +76,9 @@ export interface LmsActivityRun {
   mailed: number;          // emails the mail server accepted this run
   mail_failed: number;
   class_notices?: number;  // class completions told this run
+  class_matched_late?: number;  // classes whose student was found on a later run
+  more?: boolean;          // the LMS had more than one answer's worth: the next run asks from where this one stopped
+  stuck?: string;          // a full answer that didn't move the cursor (an LMS without `more`): nothing new comes in
 }
 
 type Send = (msg: { to: string; subject: string; html: string; text: string }) => Promise<SendResult>;
@@ -97,19 +106,23 @@ const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 async function activeCs(id: unknown): Promise<any | null> {
   const oid = toObjectId(String(id ?? ""));
   if (!oid) return null;
-  return col("users").findOne({ _id: oid, app_role: "cs", status: { $ne: "inactive" } });
+  return col("users").findOne({ _id: oid, app_role: { $in: ["cs", "cs_manager"] }, status: { $ne: "inactive" } });
 }
 
 /** The student here the event is about: by LMS id, else by email whatever its case. */
 async function studentFor(ev: LmsActivity): Promise<any | null> {
   const lmsId = String(ev.student?.lmsUserId ?? "").trim();
   if (lmsId) {
-    const s = await col("students").findOne({ lms_user_id: lmsId });
+    const s = await col("students").findOne({ $or: [{ lms_user_id: lmsId }, { other_lms_user_ids: lmsId }] });
     if (s) return s;
   }
   const email = String(ev.student?.email ?? "").trim().toLowerCase();
   if (!email.includes("@")) return null;
-  const matches = await col("students").find({ email: { $regex: `^\\s*${escapeRegex(email)}\\s*$`, $options: "i" } }).toArray();
+  let matches = await col("students").find({ email: { $regex: `^\\s*${escapeRegex(email)}\\s*$`, $options: "i" } }).toArray();
+  // Else the address as one of several on the record ("a@x.com, b@y.com" — 2026-10-23: those were never matched).
+  if (!matches.length) matches = await col("students").find({ email: { $regex: `(^|[\\s,;<>/])${escapeRegex(email)}($|[\\s,;<>/])`, $options: "i" } }).limit(20).toArray();
+  // Else a record merged into another here (students/merge.ts): that one.
+  if (!matches.length) matches = await col("students").find({ other_emails: email }).limit(2).toArray();
   if (matches.length <= 1) return matches[0] ?? null;
   // The same address on two students (an import and a sign-up): the one an active CS holds, else the newest.
   for (const s of matches) if (await activeCs(s.primary_mentor_id)) return s;
@@ -186,7 +199,7 @@ function buildEmail(r: Told, person: any): { subject: string; html: string; text
   const button = link
     ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:22px 0 6px"><tr><td style="border-radius:10px;background:#002950"><a href="${esc(link)}" style="display:inline-block;padding:12px 22px;font-size:14px;font-weight:600;color:#ffffff;text-decoration:none">Open ${esc(firstName(r.student.name))} in the portal</a></td></tr></table>`
     : "";
-  const footnote = "Sent by the Delta Commission Portal when one of your students opens or writes on a Delta LMS support ticket, or sends a class assignment or has one reviewed. Tickets are answered on the LMS; the conversation and the assignments are on the student's page in the portal.";
+  const footnote = "Sent by the Delta CS Portal when one of your students opens or writes on a Delta LMS support ticket, or sends a class assignment or has one reviewed. Tickets are answered on the LMS; the conversation and the assignments are on the student's page in the portal.";
   const html = `<!doctype html><html><body style="margin:0;padding:0;background:#f1f5f9;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f1f5f9;padding:24px 12px"><tr><td align="center">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:640px;background:#ffffff;border:1px solid #e2e8f0;border-radius:14px;overflow:hidden">
@@ -218,27 +231,56 @@ ${button}
 
 /* ── The run ────────────────────────────────────────────────────────────── */
 
-/** A class a student attended, now over: kept as a class completion — told later (sendDueClassNotices), never emailed. */
+/** How long a class whose student isn't here yet (added later, another email) is matched again (2026-10-23). */
+const UNMATCHED_RETRY_MS = 7 * 86_400_000;
+
+/**
+ * A class a student attended, now over: kept as a class completion — told later (sendDueClassNotices), never emailed.
+ * The completion first, then the event marked seen (2026-10-23: the other way round, a failed second write lost it for
+ * good). No student here: kept as not_a_student, matched again each run for UNMATCHED_RETRY_MS (retryUnmatchedClasses).
+ */
 async function takeClass(ev: LmsActivity, now: Date): Promise<"told" | "not_told" | "seen"> {
+  if (await col("lms_activity").findOne({ _id: ev.key } as any, { projection: { _id: 1 } })) return "seen";
   const student = ev.class ? await studentFor(ev) : null;
+  if (student) await keepClassCompletion(ev.key, ev.class!, student, now);
   try {
     await col("lms_activity").insertOne({
       _id: ev.key, type: ev.type, at: ev.at, lms_student: ev.student, class: ev.class ?? null,
       outcome: student ? "class_completion" : "not_a_student", student_id: student ? String(student._id) : null,
+      ...(student ? {} : { retry_until: new Date(now.getTime() + UNMATCHED_RETRY_MS).toISOString() }),
       mail: { state: "none", attempts: 0, sent_to: [] }, created_date: now.toISOString(),
     } as any);
   } catch (err) {
     if ((err as { code?: number }).code === 11000) return "seen";
     throw err;
   }
-  if (!student) return "not_told";
-  await keepClassCompletion(ev.key, ev.class!, student, now);
-  return "told";
+  return student ? "told" : "not_told";
+}
+
+/** Classes whose student wasn't found: matched again — a student added since, or the address now on their record. */
+export async function retryUnmatchedClasses(now: Date): Promise<number> {
+  const rows = (await col("lms_activity").find({ type: "class_attended", outcome: "not_a_student", retry_until: { $gt: now.toISOString() } } as any)
+    .sort({ at: -1 }).limit(300).toArray()) as any[];
+  let found = 0;
+  for (const r of rows) {
+    if (!r.class) continue;
+    const student = await studentFor({ key: String(r._id), type: "class_attended", at: r.at, student: r.lms_student } as LmsActivity);
+    if (!student) continue;
+    await keepClassCompletion(String(r._id), r.class, student, now);
+    await col("lms_activity").updateOne({ _id: r._id } as any, { $set: { outcome: "class_completion", student_id: String(student._id), matched_late_at: now.toISOString() }, $unset: { retry_until: "" } });
+    found++;
+  }
+  return found;
 }
 
 /** Kept, and the bell rung, for one event not seen before; "seen" when it was kept already. */
 async function take(ev: LmsActivity, now: Date): Promise<"told" | "not_told" | "seen"> {
   if (ev.type === "class_attended") return takeClass(ev, now);
+  // A seat missed or cancelled after all: its completion taken back, nothing kept or told (2026-10-23).
+  if (ev.type === "class_unattended") {
+    await withdrawClassCompletion(String(ev.booking?.id ?? ""), String(ev.booking?.status ?? ""), now);
+    return "seen";
+  }
   const student = await studentFor(ev);
   const base = { _id: ev.key, type: ev.type, at: ev.at, lms_student: ev.student, ticket: ev.ticket ?? null, assignment: ev.assignment ?? null, created_date: now.toISOString() };
   const record: any = student
@@ -321,8 +363,8 @@ export async function runLmsActivity(opts: { now?: Date; send?: Send } = {}): Pr
       // Switched on now: what students did before is nobody's news.
       return finish({ ...run, ok: true }, { cursor: run.at, started_at: run.at });
     }
-    const since = new Date(new Date(settings.cursor).getTime() - OVERLAP_MS).toISOString();
-    const data = await callLms<{ events: LmsActivity[]; until: string }>("/student-activity", { query: { since, include: "classes" }, verb: "share what students did" });
+    const since = settings.cursor_exact ? String(settings.cursor) : new Date(new Date(settings.cursor).getTime() - OVERLAP_MS).toISOString();
+    const data = await callLms<{ events: LmsActivity[]; until: string; more?: boolean }>("/student-activity", { query: { since, include: "classes,unattended" }, verb: "share what students did" });
     const events = Array.isArray(data?.events) ? data.events : [];
     run.events = events.length;
     for (const ev of events) {
@@ -332,11 +374,18 @@ export async function runLmsActivity(opts: { now?: Date; send?: Send } = {}): Pr
       run.new++;
       if (r === "told") run.told++; else run.not_told++;
     }
+    run.class_matched_late = await retryUnmatchedClasses(now);
     run.class_notices = await sendDueClassNotices(now);
     const mail = await sendWaitingMail(opts.send ?? sendMail);
     run.mailed = mail.sent;
     run.mail_failed = mail.failed;
-    return finish({ ...run, ok: true }, { cursor: data?.until || run.at });
+    const until = data?.until || run.at;
+    run.more = data?.more === true;
+    if (!run.more && events.length >= LMS_PAGE && until <= String(settings.cursor)) {
+      run.stuck = `A full answer (${events.length} events) ended at ${until}, where the last one did — nothing after it comes in. The LMS needs the update that sends \`more\`.`;
+      console.error(`[lms activity] stuck: ${run.stuck}`);
+    }
+    return finish({ ...run, ok: true }, { cursor: until, cursor_exact: run.more });
   } catch (err) {
     return finish({ ...run, error: err instanceof Error ? err.message : String(err) });
   }

@@ -53,6 +53,7 @@ export interface LmsEnrolmentRun {
   back_to_lms: number;           // hand-set, now agreeing — the LMS decides again
   classes?: { ok: boolean; with_classes?: number; error?: string };
   courses?: { ok: boolean; with_courses?: number; error?: string };
+  programs?: { ok: boolean; completed?: number; error?: string };
 }
 
 /** One LMS course a student is on, as kept on them for the Students table. */
@@ -125,7 +126,7 @@ export async function syncLmsEnrolment(by = "Schedule"): Promise<LmsEnrolmentRun
   }
   try {
     const students = (await col("students")
-      .find({}, { projection: { email: 1, enrolment_status: 1, enrolment_manual: 1, lms_account: 1, lms_classes: 1, lms_courses: 1 } })
+      .find({}, { projection: { email: 1, enrolment_status: 1, enrolment_manual: 1, lms_account: 1, lms_classes: 1, lms_courses: 1, birth_date: 1, categories: 1, program_completions: 1 } })
       .toArray()) as any[];
     run.students = students.length;
     const emailOf = (s: any) => String(s.email ?? "").trim().toLowerCase();
@@ -175,6 +176,7 @@ export async function syncLmsEnrolment(by = "Schedule"): Promise<LmsEnrolmentRun
     await recordHistory(history);
     run.classes = await syncClassCounts(students, emails, emailOf);
     run.courses = await syncCourseLists(students, emails, emailOf);
+    run.programs = await syncProgramCompletions(students, emailOf);
     run.ok = true;
     await col("app_settings").updateOne({ _id: SETTINGS_ID } as any, { $set: { last_run: run, last_ok_run: run, running_until: null } }, { upsert: true });
     return run;
@@ -185,14 +187,54 @@ export async function syncLmsEnrolment(by = "Schedule"): Promise<LmsEnrolmentRun
   }
 }
 
+/**
+ * The LMS programs each student completed (the user, 2026-10-25: "Program Completion Students"): every ended program
+ * they attended any of, with attended / held (program_completions), and the category program_completion while one is
+ * complete — every held class attended (LMS /service/program-completions). Written only where it changed; an LMS from
+ * before it leaves everyone as they were. Never throws.
+ */
+export async function syncProgramCompletions(students: any[], emailOf: (s: any) => string): Promise<{ ok: boolean; completed?: number; error?: string }> {
+  try {
+    const data = await callLms<{ completions: any[] }>("/program-completions", { verb: "share the program completions" });
+    if (!Array.isArray(data?.completions)) throw new Error("The LMS did not list the program completions");
+    const byEmail = new Map<string, any[]>();
+    for (const c of data.completions) {
+      const e = String(c.email ?? "").toLowerCase();
+      byEmail.set(e, [...(byEmail.get(e) ?? []), { program_id: String(c.programId), title: String(c.title ?? ""), ended_on: String(c.endedOn ?? ""), attended: Number(c.attended) || 0, held: Number(c.held) || 0, completed: c.completed === true }]);
+    }
+    const ops: any[] = [];
+    let completed = 0;
+    for (const s of students) {
+      const list = (byEmail.get(emailOf(s)) ?? []).sort((a, b) => b.ended_on.localeCompare(a.ended_on));
+      const done = list.some((p) => p.completed);
+      if (done) completed++;
+      const had = Array.isArray(s.categories) && s.categories.includes("program_completion");
+      const same = JSON.stringify(s.program_completions ?? []) === JSON.stringify(list);
+      if (same && had === done) continue;
+      ops.push({ updateOne: { filter: { _id: s._id }, update: {
+        ...(list.length ? { $set: { program_completions: list } } : { $unset: { program_completions: "" } }),
+        ...(done ? { $addToSet: { categories: "program_completion" } } : { $pull: { categories: "program_completion" } }),
+      } } });
+    }
+    for (let i = 0; i < ops.length; i += 1000) await col("students").bulkWrite(ops.slice(i, i + 1000), { ordered: false });
+    return { ok: true, completed };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 /** Each student's LMS courses — every batch answered, or nothing changes. Written only where they changed. Never throws. */
-async function syncCourseLists(students: any[], emails: string[], emailOf: (s: any) => string): Promise<NonNullable<LmsEnrolmentRun["courses"]>> {
+export async function syncCourseLists(students: any[], emails: string[], emailOf: (s: any) => string): Promise<NonNullable<LmsEnrolmentRun["courses"]>> {
   try {
     const lists = new Map<string, LmsCourseSummary[]>();
+    // Their date of birth from their LMS application (the user, 2026-10-14) — for birthdays on the Students page.
+    const births = new Map<string, string>();
     for (let i = 0; i < emails.length; i += BATCH) {
       const data = await callLms<{ students: any[] }>("/enrolments", { method: "POST", body: { emails: emails.slice(i, i + BATCH) }, verb: "share the courses" });
       if (!Array.isArray(data?.students)) throw new Error("The LMS did not list the courses");
       for (const s of data.students) {
+        const dob = String(s.dateOfBirth ?? "");
+        if (/^\d{4}-\d{2}-\d{2}$/.test(dob)) births.set(String(s.email ?? "").toLowerCase(), dob);
         lists.set(String(s.email ?? "").toLowerCase(), (Array.isArray(s.courses) ? s.courses : []).map((c: any) => ({
           course_id: String(c.courseId ?? ""), title: String(c.title ?? ""), program: String(c.program ?? ""), academy: String(c.academy ?? ""),
           status: String(c.status ?? "active"), progress: Number(c.progress) || 0, access: String(c.access ?? ""),
@@ -204,10 +246,14 @@ async function syncCourseLists(students: any[], emails: string[], emailOf: (s: a
     for (const s of students) {
       const next = lists.get(emailOf(s)) ?? [];
       if (next.length) withCourses++;
+      const set: Record<string, unknown> = {};
+      // The birthday: kept as given and as "MM-DD" (the Birthday filter) — never wiped by an LMS that has none.
+      const dob = births.get(emailOf(s));
+      if (dob && dob !== s.birth_date) Object.assign(set, { birth_date: dob, birth_md: dob.slice(5) });
       const before = Array.isArray(s.lms_courses) ? s.lms_courses : null;
-      if (!next.length && !before?.length) continue;                       // none then, none now
-      if (before && JSON.stringify(before) === JSON.stringify(next)) continue;
-      ops.push({ updateOne: { filter: { _id: s._id }, update: { $set: { lms_courses: next, lms_courses_checked_at: new Date().toISOString() } } } });
+      const coursesChanged = !(!next.length && !before?.length) && !(before && JSON.stringify(before) === JSON.stringify(next));
+      if (coursesChanged) Object.assign(set, { lms_courses: next, lms_courses_checked_at: new Date().toISOString() });
+      if (Object.keys(set).length) ops.push({ updateOne: { filter: { _id: s._id }, update: { $set: set } } });
     }
     for (let i = 0; i < ops.length; i += 1000) await col("students").bulkWrite(ops.slice(i, i + 1000), { ordered: false });
     return { ok: true, with_courses: withCourses };

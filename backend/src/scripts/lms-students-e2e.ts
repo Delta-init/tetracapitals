@@ -108,10 +108,10 @@ check("...the trail back to the LMS, and nothing of finance's",
   s1?.source === "delta_lms" && s1?.lms_academy === "Delta Dubai" && s1?.created_by_name === "Delta LMS" && s1?.finance_invoice_id === undefined);
 const log = await db.collection("logs").findOne({ entity_id: String(s1?._id) }) as any;
 check("...and the activity log has it", log?.action_type === "create_student" && log?.user_name === "Delta LMS" && /→ CS 1 \(CS\) of team Lead One/.test(log?.details ?? ""));
-const noCourse = lmsStudent({ course: "", academy: "Delta Bangalore" });
+const noCourse = lmsStudent({ course: "", academy: "Delta Dubai" });   // Dubai: a Bangalore one waits for a Bangalore team (team-location-e2e.ts)
 r = await fromLms(noCourse);
 const s2 = await students.findOne({ lms_user_id: noCourse.lmsUserId }) as any;
-check("approved without a course yet: noted with just the academy — and team 2", s2?.notes === "From Delta LMS (Delta Bangalore)" && r.body?.data?.teamName === "Lead Two", s2?.notes);
+check("approved without a course yet: noted with just the academy — and team 2", s2?.notes === "From Delta LMS (Delta Dubai)" && r.body?.data?.teamName === "Lead Two", s2?.notes);
 
 step("One round with finance's students");
 const financeLmsId = new ObjectId().toString();
@@ -139,6 +139,28 @@ const [a, b] = await Promise.all([fromLms(twice), fromLms(twice)]);
 check("one LMS account delivered twice at the same moment: one student",
   (await students.countDocuments({ lms_user_id: twice.lmsUserId })) === 1 && [a, b].filter((x) => x.body?.data?.created === true).length === 1,
   `${JSON.stringify(a.body)} ${JSON.stringify(b.body)}`);
+
+step("Asked now: who looks after one student (the LMS's Recheck CS Portal)");
+const askCs = (body: unknown, secret: string | null = LMS_SECRET) =>
+  post("/api/v1/integrations/lms/student-cs", body, secret ? { "x-lms-secret": secret } : {});
+r = await askCs({ lmsUserId: first.lmsUserId, email: "someone-else@e2e-lms.test" });
+check("found by their LMS id: their CS, team and student code", r.status === 200 && r.body?.data?.found === true
+  && r.body.data.cs === s1?.primary_mentor_name && r.body.data.team === s1?.team_name && r.body.data.code === s1?.student_code && r.body.data.open === false, JSON.stringify(r.body));
+check("...not onboarded yet: false, no date", r.body?.data?.onboarded === false && r.body.data.onboardedAt === null, JSON.stringify(r.body));
+check("...and noted as told, so the ten-minute push does not send it again",
+  ((await students.findOne({ _id: s1?._id })) as any)?.lms_cs_sent?.code === s1?.student_code
+  && ((await students.findOne({ _id: s1?._id })) as any)?.lms_cs_sent?.onboarded === false);
+await students.updateOne({ _id: s1?._id }, { $set: { onboarded: true, onboarded_at: "2026-10-13T06:45:00.000Z", onboarded_by_name: "E2E CS" } });
+r = await askCs({ lmsUserId: first.lmsUserId });
+check("onboarded since: onboarded, and when", r.body?.data?.found === true && r.body.data.onboarded === true && r.body.data.onboardedAt === "2026-10-13T06:45:00.000Z", JSON.stringify(r.body));
+check("...noted as told too", ((await students.findOne({ _id: s1?._id })) as any)?.lms_cs_sent?.onboardedAt === "2026-10-13T06:45:00.000Z");
+r = await askCs({ email: "TAKEN@e2e-lms.test" });
+check("found by email, whatever its case", r.body?.data?.found === true && r.body.data.cs === "Existing Mentor", JSON.stringify(r.body));
+r = await askCs({ email: "nobody@e2e-lms.test" });
+check("somebody not here: found false", r.status === 200 && r.body?.data?.found === false, JSON.stringify(r.body));
+r = await askCs({ email: "not-an-email" });
+check("no email and no LMS id: 400", r.status === 400, JSON.stringify(r.body));
+check("a wrong secret, or none: 401", (await askCs({ email: "taken@e2e-lms.test" }, "wrong")).status === 401 && (await askCs({ email: "taken@e2e-lms.test" }, null)).status === 401);
 
 await db.dropDatabase();
 await client.close();

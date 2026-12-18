@@ -73,7 +73,9 @@ export default function NotificationBell({ currentUser, onWhatsAppUnread }) {
 
   // A CS's own WhatsApp: new messages pop up, and the menu shows that some are unread.
   useEffect(() => {
-    if (currentUser?.app_role !== 'cs') return undefined;
+    // …and a CS Manager's own (2026-10-16).
+    // Everyone who sends WhatsApp from their own number (2026-12-18: the MT5 Desk and broker admins too).
+    if (!['cs', 'cs_manager', 'mt5_desk', 'broker_admin'].includes(currentUser?.app_role)) return undefined;
     let since = null, alive = true;
     const tick = async () => {
       try {

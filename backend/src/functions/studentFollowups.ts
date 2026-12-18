@@ -5,13 +5,19 @@ import type { AuthUser } from "../auth/middleware";
 import { loadTeams } from "../students/teams";
 import { tagNamesOf } from "../students/tags";
 import {
-  TARGET_OUTCOMES, STAGES, LOST_REASONS, CLOSED_STAGES,
+  targetOutcomes, isTargetOutcome, STAGES, LOST_REASONS, CLOSED_STAGES, START_STAGE, WON_STAGE, WON_STAGES, LOST_STAGE, LOST_STAGES, REASON_STAGES,
   businessToday, followupStatus, visibleMentorIds, canWorkOn, studentsOf, recordEvents, autoConvert,
+  FOLLOWUP_CATEGORIES, CATEGORY_SUBS, categoryFields, categorySubFor, followupCategoryFor, isFollowupCategory, isCategorySub,
 } from "../students/followups";
 import { theirStudents } from "../students/closedBy";
 import { MT5_LOGIN, mt5LoginOf, mt5Of, mt5Owner, keepMt5 } from "../students/mt5";
+import { bonusCurrencyOf } from "../students/salesCrm";
+import { owedOf, salesBonusStageOf, halfOf } from "../students/salesBonusPaid";
+import { recordHistory } from "../students/history";
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
+/** A follow-up's time, UAE: hours and minutes, 24-hour (the user, 2026-10-10 — a reminder goes before it and at it). */
+const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 const str = (v: unknown, max = 2000) => String(v ?? "").trim().slice(0, max);
 const who = (u: AuthUser) => u.full_name || u.email || "somebody";
 
@@ -26,6 +32,10 @@ const AED_PER_USD = 3.67;
 /** The bonus promised at each sales close (finance's course fees) — given or not, and how much; [] when not known. */
 export function salesBonusOf(student: any) {
   return (Array.isArray(student?.course_fees) ? student.course_fees : [])
+    // A course fee from the CS enrolment tracker carries its "Bonus Credited" — already credited (the user,
+    // 2026-10-12): never one to credit again, so never a sales-close bonus here (Log follow-up, the automatic credit,
+    // Bonus pending, the welcome's check). Shown as "Already credited" on the student's fees and MT5 tabs.
+    .filter((f: any) => f && f.source !== "cs_tracker")
     .filter((f: any) => f && (f.bonus_given === true || f.bonus_given === false))
     .map((f: any) => ({
       invoice_id: String(f.invoice_id ?? ""),
@@ -33,34 +43,55 @@ export function salesBonusOf(student: any) {
       course: String(f.course ?? ""),
       given: f.bonus_given === true,
       amount: f.bonus_given === true ? Math.round(Number(f.bonus_minor) || 0) / 100 : 0,
-      currency: String(f.bonus_currency || f.currency || "AED").toUpperCase(),
+      // Its own; a sales CRM's with none is USD (the user, 2026-10-12); else the fee's.
+      currency: bonusCurrencyOf(f),
+      // Still owed on the course (its own currency's minor units): the bonus waits for the full payment (2026-10-17) —
+      // half of it can go from AED 2,000 paid (2026-10-27): "full" | "half" | "held".
+      owed_minor: owedOf(f),
+      stage: salesBonusStageOf(f),
+      fee_currency: String(f.currency ?? ""),
     }));
 }
 
-/** Each sales-close bonus not raised yet goes to the admins to credit in `login` — a credit only; how many went. */
-async function raiseSalesBonusCredits(student: any, login: string, user: AuthUser): Promise<number> {
+/**
+ * Each sales-close bonus not raised yet goes to the admins to credit in `login` — a credit only; how many went.
+ * `receipts`: a receipt uploaded for an invoice finance sent none for (the Bonus pending badge, 2026-10-12), kept on
+ * the request; `only`: just these invoices.
+ */
+export async function raiseSalesBonusCredits(
+  student: any, login: string, user: AuthUser,
+  opts: { receipts?: Map<string, { url: string; name: string }>; only?: Set<string>; via?: string } = {},
+): Promise<number> {
   let raised = 0;
   for (const b of salesBonusOf(student)) {
     if (!b.given || !(b.amount > 0)) continue;
-    const usd = b.currency === "USD" ? b.amount : Math.round((b.amount / AED_PER_USD) * 100) / 100;
-    const aed = b.currency === "USD" ? Math.round(b.amount * AED_PER_USD * 100) / 100 : b.amount;
-    const money = b.currency === "USD" ? `$${b.amount.toLocaleString("en-US")}` : `${b.currency} ${b.amount.toLocaleString("en-US")}`;
+    // Not while the course owes under AED 2,000 paid (the user, 2026-10-17); from there, half of it (2026-10-27).
+    if (b.stage === "held") continue;
+    if (opts.only && !opts.only.has(b.invoice_id)) continue;
+    const receipt = opts.receipts?.get(b.invoice_id);
+    const half = b.stage === "half";
+    const amount = half ? halfOf(b.amount) : b.amount;
+    const money = moneyOf(b.amount, b.currency);
     const now = new Date().toISOString();
-    // Once per invoice: an upsert, so a second log (or two at once) finds it there.
+    // Once per invoice: an upsert, so a second log (or two at once) finds it there — the first half too.
     const res = await col("funding_transactions").updateOne(
       { student_id: String(student._id), bonus_credit: "sales_close", "sales_close.invoice_id": b.invoice_id },
       {
         $setOnInsert: {
           type: "BONUS", status: "PENDING", bonus_credit: "sales_close",
+          ...(half ? { bonus_part: "first_half" } : {}),
           sales_close: { invoice_id: b.invoice_id, invoice_number: b.invoice_number, course: b.course },
-          amount_currency: b.currency, amount_original: b.amount, amount_aed: aed, amount_usd: usd, fx_rate_aed_per_usd: AED_PER_USD,
-          mt5_login: login, tags: [], payment_method: "", screenshot_url: "",
+          ...amountsOf(amount, b.currency),
+          mt5_login: login, tags: [], payment_method: "", screenshot_url: receipt?.url ?? "",
+          ...(receipt ? { payments: [{ method: "", amount: b.amount, currency: b.currency, receipt_url: receipt.url, receipt_name: receipt.name }] } : {}),
           student_id: String(student._id), student_name: student.full_name ?? "", student_code: student.student_code ?? "",
           primary_mentor_id: student.primary_mentor_id ?? "", primary_mentor_name: student.primary_mentor_name ?? "",
           senior_mentor_id: student.senior_mentor_id ?? null, senior_mentor_name: student.senior_mentor_name ?? null,
           initiating_mentor_id: user.id, initiating_mentor_name: who(user), upline_commission_percentage: 0,
           requested_by_id: user.id, requested_by_name: who(user), requested_at: now,
-          notes: `Sales-close bonus credit — ${b.course || "the course"}${b.invoice_number ? `, invoice ${b.invoice_number}` : ""}: ${money} promised at the close. Credit it in MT5 ${login}. No commission on it.`,
+          notes: half
+            ? `Sales-close bonus credit, first half — ${b.course || "the course"}${b.invoice_number ? `, invoice ${b.invoice_number}` : ""}: ${money} promised at the close; the course is part paid, so ${moneyOf(amount, b.currency)} now and the rest once it is paid in full. Credit ${moneyOf(amount, b.currency)} in MT5 ${login}. No commission on it.${opts.via ? ` ${opts.via}` : ""}`
+            : `Sales-close bonus credit — ${b.course || "the course"}${b.invoice_number ? `, invoice ${b.invoice_number}` : ""}: ${money} promised at the close. Credit it in MT5 ${login}. No commission on it.${opts.via ? ` ${opts.via}` : ""}`,
           created_date: now, updated_date: now,
         },
       },
@@ -68,8 +99,97 @@ async function raiseSalesBonusCredits(student: any, login: string, user: AuthUse
     );
     if (res.upsertedCount) raised++;
   }
+  // A first half approved and the course since paid in full: its rest (2026-10-27).
+  await settleSalesBonusHalves(student);
   return raised;
 }
+
+const moneyOf = (amount: number, currency: string) =>
+  currency === "USD" ? `$${amount.toLocaleString("en-US")}` : `${currency} ${amount.toLocaleString("en-US")}`;
+/** A credit's amounts, as every sales-close credit carries them: USD as it is, anything else read as AED. */
+const amountsOf = (amount: number, currency: string) => ({
+  amount_currency: currency, amount_original: amount,
+  amount_aed: currency === "USD" ? Math.round(amount * AED_PER_USD * 100) / 100 : amount,
+  amount_usd: currency === "USD" ? amount : Math.round((amount / AED_PER_USD) * 100) / 100,
+  fx_rate_aed_per_usd: AED_PER_USD,
+});
+
+export type HalvesChange = { invoice_number: string; course: string; change: "split" | "merged" | "rest_raised"; amount: number; currency: string; request_id: string };
+
+/**
+ * A sales-close bonus credited in halves (the user, 2026-10-27), kept in step with what the course has been paid —
+ * run on every fee update from finance, after raising, and by scripts/sales-bonus-halves.ts for those raised before:
+ *   - part paid (AED 2,000+), a pending request for the whole bonus → it becomes the first half;
+ *   - paid in full, the first half still pending → it becomes the whole bonus again (credited once);
+ *   - paid in full, the first half approved → the rest goes to MT5 Approvals, for the same MT5.
+ * A decided whole bonus, or a rejected first half, is left as it is. `dryRun`: only says what it would do.
+ */
+export async function settleSalesBonusHalves(student: any, opts: { dryRun?: boolean } = {}): Promise<HalvesChange[]> {
+  const sid = String(student?._id ?? "");
+  const promised = salesBonusOf(student).filter((b: any) => b.given && b.amount > 0);
+  if (!sid || !promised.length) return [];
+  const credits = (await col("funding_transactions").find({ student_id: sid, bonus_credit: "sales_close" }).toArray()) as any[];
+  const changes: HalvesChange[] = [];
+  const now = new Date().toISOString();
+  for (const b of promised) {
+    const mine = credits.filter((t) => String(t.sales_close?.invoice_id ?? "") === b.invoice_id);
+    const main = mine.find((t) => t.bonus_part !== "rest");
+    if (!main) continue;
+    const on = `${b.course || "the course"}${b.invoice_number ? `, invoice ${b.invoice_number}` : ""}`;
+    const change = (kind: HalvesChange["change"], amount: number, id: unknown) =>
+      changes.push({ invoice_number: b.invoice_number, course: b.course, change: kind, amount, currency: b.currency, request_id: String(id) });
+
+    if (b.stage === "half" && !main.bonus_part && main.status === "PENDING") {
+      const half = halfOf(b.amount);
+      change("split", half, main._id);
+      if (opts.dryRun) continue;
+      const res = await col("funding_transactions").updateOne({ _id: main._id, status: "PENDING", bonus_part: { $exists: false } }, {
+        $set: { bonus_part: "first_half", ...amountsOf(half, b.currency), updated_date: now,
+          notes: [main.notes, `Now the first half: the course is part paid, so ${moneyOf(half, b.currency)} of the ${moneyOf(b.amount, b.currency)} now and the rest once it is paid in full (${now.slice(0, 10)}).`].filter(Boolean).join("\n") },
+      });
+      if (res.modifiedCount) await history(sid, `Sales-close bonus, ${on}: the course is part paid — half (${moneyOf(half, b.currency)}) can be credited now, the rest once it is paid in full`);
+    } else if (b.stage === "full" && main.bonus_part === "first_half" && main.status === "PENDING") {
+      change("merged", b.amount, main._id);
+      if (opts.dryRun) continue;
+      const res = await col("funding_transactions").updateOne({ _id: main._id, status: "PENDING", bonus_part: "first_half" }, {
+        $set: { ...amountsOf(b.amount, b.currency), updated_date: now,
+          notes: [main.notes, `Now the whole bonus: the course was paid in full before the first half was approved — credit ${moneyOf(b.amount, b.currency)} (${now.slice(0, 10)}).`].filter(Boolean).join("\n") },
+        $unset: { bonus_part: "" },
+      });
+      if (res.modifiedCount) await history(sid, `Sales-close bonus, ${on}: paid in full before the first half was approved — one request for all of it (${moneyOf(b.amount, b.currency)})`);
+    } else if (b.stage === "full" && main.bonus_part === "first_half" && main.status === "APPROVED" && !mine.some((t) => t.bonus_part === "rest")) {
+      const rest = Math.round((b.amount - (Number(main.amount_original) || 0)) * 100) / 100;
+      if (!(rest > 0)) continue;
+      change("rest_raised", rest, main._id);
+      if (opts.dryRun) continue;
+      const res = await col("funding_transactions").updateOne(
+        { student_id: sid, bonus_credit: "sales_close", "sales_close.invoice_id": b.invoice_id, bonus_part: "rest" },
+        {
+          $setOnInsert: {
+            type: "BONUS", status: "PENDING", bonus_credit: "sales_close", bonus_part: "rest",
+            sales_close: { invoice_id: b.invoice_id, invoice_number: b.invoice_number, course: b.course },
+            ...amountsOf(rest, b.currency),
+            mt5_login: main.mt5_login ?? "", tags: [], payment_method: "", screenshot_url: main.screenshot_url ?? "",
+            ...(Array.isArray(main.payments) ? { payments: main.payments } : {}),
+            student_id: sid, student_name: student.full_name ?? main.student_name ?? "", student_code: student.student_code ?? main.student_code ?? "",
+            primary_mentor_id: student.primary_mentor_id ?? main.primary_mentor_id ?? "", primary_mentor_name: student.primary_mentor_name ?? main.primary_mentor_name ?? "",
+            senior_mentor_id: student.senior_mentor_id ?? null, senior_mentor_name: student.senior_mentor_name ?? null,
+            initiating_mentor_id: main.initiating_mentor_id ?? null, initiating_mentor_name: main.initiating_mentor_name ?? "", upline_commission_percentage: 0,
+            requested_by_id: null, requested_by_name: "Paid in full", requested_at: now,
+            notes: `Sales-close bonus credit, the rest — ${on}: ${moneyOf(b.amount, b.currency)} promised at the close, the first half (${moneyOf(Number(main.amount_original) || 0, b.currency)}) credited; the course is now paid in full. Credit ${moneyOf(rest, b.currency)} in MT5 ${main.mt5_login ?? ""}. No commission on it.`,
+            created_date: now, updated_date: now,
+          },
+        },
+        { upsert: true },
+      );
+      if (res.upsertedCount) await history(sid, `Sales-close bonus, ${on}: paid in full — the rest (${moneyOf(rest, b.currency)}) sent for credit in MT5 ${main.mt5_login ?? ""}`);
+    }
+  }
+  return changes;
+}
+
+const history = (studentId: string, text: string) =>
+  recordHistory([{ student_id: studentId, at: new Date().toISOString(), type: "bonus_sent", by_id: null, by_name: "CS Portal", text: text.slice(0, 400) } as any]);
 
 /**
  * POST /api/functions/getFollowups
@@ -101,6 +221,8 @@ export async function getFollowups(req: Request, user: AuthUser): Promise<Respon
       .toArray()) as any[];
     followFilter.student_id = { $in: students.map((s) => String(s._id)) };
   }
+  // The Follow-ups lists leave out anyone marked not a student (students/notStudent.ts); their own page still shows them.
+  if (!studentId) followFilter.student_not_student = { $ne: true };
   const followups = (await col("student_followups").find(followFilter).sort({ next_followup_date: 1 }).toArray()) as any[];
   if (!visible && !studentId) {
     const ids = [...new Set(followups.map((f) => f.student_id))].map(toObjectId).filter(Boolean);
@@ -128,9 +250,14 @@ export async function getFollowups(req: Request, user: AuthUser): Promise<Respon
         team_name: s.team_name ?? "",
         tag_names: tagNamesOf(s),
         target_outcome: f.target_outcome,
+        // One of FOLLOWUP_CATEGORIES (2026-11-08), and its sub-category for a Feedback Call / Course Pitch; "" for one
+        // from before categories.
+        category: f.category ?? "",
+        category_sub: f.category_sub ?? "",
         stage: f.stage,
         last_contact_date: f.last_contact_date ?? "",
         next_followup_date: f.next_followup_date ?? "",
+        next_followup_time: f.next_followup_time ?? "",
         followup_status: followupStatus(f, today),
         followup_count: Number(f.followup_count) || 0,
         client_said: f.client_said ?? "",
@@ -161,8 +288,9 @@ export async function getFollowups(req: Request, user: AuthUser): Promise<Respon
   const lastCallOf = new Map(lastCalls.map((c: any) => [String(c._id), { at: c.at, direction: c.direction, status: c.status, talk_seconds: c.talk_seconds ?? 0, by: c.by || c.agent || "" }]));
   for (const r of rows as any[]) r.last_call = lastCallOf.get(r.student_id) ?? null;
 
-  const converted = rows.filter((r) => r.stage === "Converted");
-  const lost = rows.filter((r) => r.stage === "Lost").length;
+  // Payment Completed, and Not Interested (and the old Converted / Lost on one not moved yet).
+  const converted = rows.filter((r) => WON_STAGES.has(r.stage));
+  const lost = rows.filter((r) => LOST_STAGES.has(r.stage)).length;
   const stats = {
     total: rows.length,
     converted: converted.length,
@@ -174,7 +302,7 @@ export async function getFollowups(req: Request, user: AuthUser): Promise<Respon
     revenue: converted.reduce((a, r) => a + (Number(r.deal_value) || 0), 0),
   };
 
-  const out: any = { today, followups: rows, stats, lists: { outcomes: TARGET_OUTCOMES, stages: STAGES, lost_reasons: LOST_REASONS } };
+  const out: any = { today, followups: rows, stats, lists: { outcomes: await targetOutcomes(), stages: STAGES, lost_reasons: LOST_REASONS, categories: FOLLOWUP_CATEGORIES, category_subs: CATEGORY_SUBS } };
   if (studentId) {
     out.events = await col("student_followup_events").find({ student_id: studentId }).sort({ at: -1 }).limit(500).toArray();
     out.history = historyOf(rows, out.events);
@@ -217,9 +345,11 @@ export async function createFollowup(req: Request, user: AuthUser): Promise<Resp
   const oid = toObjectId(str(body?.studentId, 40));
   if (!oid) return error("studentId is required", 400);
   const outcome = str(body?.targetOutcome, 60);
-  if (!(TARGET_OUTCOMES as readonly string[]).includes(outcome)) return error("Pick a target outcome", 400);
+  if (!(await isTargetOutcome(outcome))) return error("Pick a target outcome", 400);
   const next = str(body?.nextFollowupDate, 10);
   if (next && !DATE.test(next)) return error("Next follow-up must be a date", 400);
+  const time = next ? str(body?.nextFollowupTime, 5) : "";
+  if (time && !TIME.test(time)) return error("The follow-up time is hours and minutes, e.g. 14:30", 400);
 
   const student: any = await col("students").findOne({ _id: oid });
   if (!student) return notFound();
@@ -236,9 +366,10 @@ export async function createFollowup(req: Request, user: AuthUser): Promise<Resp
   const doc = {
     student_id: String(student._id),
     target_outcome: outcome,
-    stage: "New",
+    stage: START_STAGE,
     last_contact_date: "",
     next_followup_date: next,
+    next_followup_time: time,
     followup_count: 0,
     client_said: str(body?.clientSaid),
     objection_reason: "",
@@ -250,13 +381,17 @@ export async function createFollowup(req: Request, user: AuthUser): Promise<Resp
     created_date: now,
     updated_date: now,
   };
+  // Its category (2026-10-25): the CS's pick, else worked out — an onboarding call, opened from Class Completions, a
+  // student new in the last two weeks, else a course pitch.
+  if (body?.category && !isFollowupCategory(body.category)) return error(`Pick a category: ${FOLLOWUP_CATEGORIES.join(", ")}`, 400);
+  Object.assign(doc, categoryFields({ picked: body?.category, pickedSub: body?.categorySub, outcome, from: body?.from, studentCreated: student.created_date }));
   const res = await col("student_followups").insertOne(doc as any);
   await recordEvents([{
     followup_id: String(res.insertedId), student_id: doc.student_id, at: now, by_id: user.id, by_name: who(user),
-    kind: "created", stage_to: "New", next_followup_date: next,
+    kind: "created", stage_to: START_STAGE, next_followup_date: next,
     ...(doc.client_said ? { client_said: doc.client_said } : {}),
     ...(doc.notes ? { notes: doc.notes } : {}),
-    text: `Follow-up opened for ${outcome}${next ? `, next follow-up ${next}` : ""}`,
+    text: `Follow-up opened for ${outcome}${next ? `, next follow-up ${next}${time ? ` ${time}` : ""}` : ""}`,
   }]);
   return json({ id: String(res.insertedId) });
 }
@@ -371,9 +506,11 @@ export async function logFollowup(req: Request, user: AuthUser): Promise<Respons
   if (!(STAGES as readonly string[]).includes(stage)) return error("Pick a stage", 400);
   const next = str(body?.nextFollowupDate, 10);
   if (next && !DATE.test(next)) return error("Next follow-up must be a date", 400);
+  const time = next ? str(body?.nextFollowupTime, 5) : "";
+  if (time && !TIME.test(time)) return error("The follow-up time is hours and minutes, e.g. 14:30", 400);
   const reason = str(body?.objectionReason, 80);
   if (reason && !(LOST_REASONS as readonly string[]).includes(reason)) return error("Pick a reason from the list", 400);
-  if (stage === "Lost" && !reason) return error("A lost follow-up needs a lost reason", 400);
+  if (stage === LOST_STAGE && !reason) return error("Not Interested needs a reason", 400);
   const mt5 = mt5LoginOf(body?.mt5Login);
   if (mt5 && !MT5_LOGIN.test(mt5)) return error("The MT5 ID is its login number — digits only", 400);
   // A login is one student's: another student's is said before anything is written — not whose it is.
@@ -381,7 +518,7 @@ export async function logFollowup(req: Request, user: AuthUser): Promise<Respons
   if (mt5Holder !== null && mt5Holder !== String(student._id)) return error("That MT5 ID is already saved for another student — check the number", 409);
   // The target outcome can change with a call — what it is about now (e.g. an Onboarding call becoming DSLP).
   const target = str(body?.targetOutcome, 60);
-  if (target && !(TARGET_OUTCOMES as readonly string[]).includes(target)) return error("Pick a target outcome", 400);
+  if (target && !(await isTargetOutcome(target))) return error("Pick a target outcome", 400);
   const retarget = !!target && target !== f.target_outcome;
   // A call from the Not onboarded page says whether it connected: not — they show as Not connected there (with how
   // many tries), and the sales close's bonus waits for a call that did.
@@ -392,25 +529,37 @@ export async function logFollowup(req: Request, user: AuthUser): Promise<Respons
     stage,
     last_contact_date: today,
     followup_count: (Number(f.followup_count) || 0) + 1,
-    objection_reason: reason,
+    objection_reason: REASON_STAGES.has(stage) ? reason : "",
     next_followup_date: CLOSED_STAGES.has(stage) ? "" : next,
+    next_followup_time: CLOSED_STAGES.has(stage) ? "" : time,
     updated_date: new Date().toISOString(),
     ...(retarget ? { target_outcome: target } : {}),
   };
+  // A category picked with the call (2026-10-25); one from before categories gets its worked-out one on its first log.
+  if (body?.category && !isFollowupCategory(body.category)) return error(`Pick a category: ${FOLLOWUP_CATEGORIES.join(", ")}`, 400);
+  // Its sub-category with it (2026-11-08): the one picked, else worked out (a Course Pitch's course).
+  if (isFollowupCategory(body?.category)) patch.category = body.category;
+  else if (!f.category) patch.category = followupCategoryFor({ outcome: target || f.target_outcome, from: body?.from });
+  const category = String(patch.category ?? f.category ?? "");
+  if (body?.categorySub && !isCategorySub(category, body.categorySub)) return error("Pick one of the category's own", 400);
+  if (patch.category || body?.categorySub || retarget || !f.category_sub) {
+    const sub = categorySubFor(category, { picked: body?.categorySub, outcome: target || f.target_outcome, from: body?.from });
+    if (sub !== String(f.category_sub ?? "") && (sub || patch.category)) patch.category_sub = sub;
+  }
   // What was written this time — the follow-up keeps the latest, and the log keeps each one (historyOf).
   const said = str(body?.clientSaid);
   const noteText = str(body?.notes);
   if (said) patch.client_said = said;
   if (noteText) patch.notes = noteText;
   if (said || noteText) await keepWhatCameBefore(f);
-  if (stage === "Converted") {
+  if (stage === WON_STAGE) {
     const cd = str(body?.convertedDate, 10) || today;
     const dv = Number(body?.dealValue);
-    if (!DATE.test(cd)) return error("Converted date must be a date", 400);
-    if (!Number.isFinite(dv) || dv < 0) return error("A converted follow-up needs a deal value", 400);
+    if (!DATE.test(cd)) return error("The payment date must be a date", 400);
+    if (!Number.isFinite(dv) || dv < 0) return error("Payment Completed needs the amount paid", 400);
     patch.converted_date = cd;
     patch.deal_value = dv;
-  } else if (f.stage === "Converted") {
+  } else if (WON_STAGES.has(f.stage)) {
     // Reopened: it no longer counts as converted.
     patch.converted_date = "";
     patch.deal_value = null;
@@ -436,7 +585,7 @@ export async function logFollowup(req: Request, user: AuthUser): Promise<Respons
     kind: "logged", stage_from: f.stage, stage_to: stage, next_followup_date: patch.next_followup_date,
     ...(said ? { client_said: said } : {}),
     ...(noteText ? { notes: noteText } : {}),
-    text: `${retarget ? `Target: ${f.target_outcome || "—"} → ${target} · ` : ""}${moved ? `${f.stage} → ${stage}` : stage}${reason ? ` (${reason})` : ""}${stage === "Converted" ? ` — $${Number(patch.deal_value).toLocaleString("en-US")}` : ""}${patch.next_followup_date ? ` · next ${patch.next_followup_date}` : ""}`
+    text: `${retarget ? `Target: ${f.target_outcome || "—"} → ${target} · ` : ""}${moved ? `${f.stage} → ${stage}` : stage}${reason ? ` (${reason})` : ""}${stage === WON_STAGE ? ` — $${Number(patch.deal_value).toLocaleString("en-US")}` : ""}${patch.next_followup_date ? ` · next ${patch.next_followup_date}${patch.next_followup_time ? ` ${patch.next_followup_time}` : ""}` : ""}`
       + `${connected === false ? " · not connected" : connected ? " · connected" : ""}${mt5Saved ? ` · MT5 ${mt5} saved` : ""}${bonusCredits ? ` · sales-close bonus sent to be credited` : ""}`,
   }]);
   return json({ ok: true, followup_status: followupStatus({ ...f, ...patch }), mt5_saved: mt5Saved, bonus_credits: bonusCredits });

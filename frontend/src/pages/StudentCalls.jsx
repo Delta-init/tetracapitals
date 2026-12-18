@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 import { base44 } from '@/api/base44Client';
 import { PageTitle } from '@/components/common/PageHeader';
 import StatsCard from '@/components/dashboard/StatsCard';
-import SearchableSelect from '@/components/common/SearchableSelect';
+import MultiSelect from '@/components/common/MultiSelect';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -21,7 +21,6 @@ import { CallPerson, CallResult, RecordingPlayer, SyncNote, RESULTS, fmtDuration
 
 const RANGES = [['today', 'Today'], ['7', '7 days'], ['30', '30 days'], ['90', '90 days']];
 const PAGE = 200;
-const EVERYONE = '__none__';
 
 /**
  * Calls with students, from 3CX — in or out, answered or missed, who took it,
@@ -36,29 +35,35 @@ export default function StudentCalls() {
   const [range, setRange] = useState('7');
   const [status, setStatus] = useState('all');
   const [direction, setDirection] = useState('all');
-  const [person, setPerson] = useState(EVERYONE);
+  // Calls with numbers that aren't students' are kept too (2026-12-16); "Students only" leaves them out.
+  const [who, setWho] = useState('all');
+  const [teamIds, setTeamIds] = useState([]);
+  const [personKeys, setPersonKeys] = useState([]);
   const [q, setQ] = useState('');
   const [shown, setShown] = useState(PAGE);
   const [syncing, setSyncing] = useState(false);
   const [testing, setTesting] = useState(false);
 
   const { data, isLoading, isFetching, error } = useQuery({
-    queryKey: ['calls', 'list', range, status, direction, person],
+    queryKey: ['calls', 'list', range, status, direction, who, teamIds, personKeys],
     queryFn: async () => (await base44.functions.invoke('getCalls', {
       range,
       status: status === 'all' ? '' : status,
       direction: direction === 'all' ? '' : direction,
-      person: person === EVERYONE ? '' : person,
+      studentsOnly: who === 'students',
+      teams: teamIds,
+      people: personKeys,
     })).data,
     enabled: !!currentUser,
     refetchInterval: 60_000,
     placeholderData: keepPreviousData,
   });
-  useEffect(() => setShown(PAGE), [range, status, direction, person, q]);
+  useEffect(() => setShown(PAGE), [range, status, direction, who, teamIds, personKeys, q]);
 
   const calls = data?.calls || [];
   const stats = data?.stats || {};
   const people = data?.people || [];
+  const teams = data?.teams || [];
   const needle = q.trim().toLowerCase();
   const digits = needle.replace(/\D/g, '');
   const rows = needle
@@ -67,9 +72,16 @@ export default function StudentCalls() {
       (digits.length >= 3 && String(c.number || '').replace(/\D/g, '').includes(digits)))
     : calls;
   const personOptions = useMemo(
-    () => people.map(p => ({ value: p.key, label: `${p.name}${p.extension && !p.name.includes(p.extension) ? ` · Ext ${p.extension}` : ''} (${p.calls})` })),
+    () => people.map(p => ({ value: p.key, label: `${p.name}${p.extension && !p.name.includes(p.extension) ? ` · Ext ${p.extension}` : ''}`, hint: p.calls })),
     [people],
   );
+  const teamOptions = useMemo(() => teams.map(t => ({ value: t.id, label: t.name, hint: t.calls })), [teams]);
+  const togglePerson = (key) => setPersonKeys(keys => (keys.includes(key) ? keys.filter(k => k !== key) : [...keys, key]));
+  // Ticking teams lets go of people on other teams.
+  const pickTeams = (ids) => {
+    setTeamIds(ids);
+    if (ids.length) setPersonKeys(keys => keys.filter(k => ids.includes(people.find(p => p.key === k)?.team_id)));
+  };
   const named = people.filter(p => p.key !== '-');
 
   const syncNow = async () => {
@@ -77,7 +89,7 @@ export default function StudentCalls() {
     try {
       const r = (await base44.functions.invoke('syncCallsNow', {})).data;
       if (r?.message) toast.info(r.message);
-      else toast.success(r?.inserted ? `${r.inserted} new call${r.inserted === 1 ? '' : 's'} with students` : 'Up to date — no new calls with students');
+      else toast.success(r?.inserted ? `${r.inserted} new call${r.inserted === 1 ? '' : 's'}` : 'Up to date — no new calls');
       queryClient.invalidateQueries({ queryKey: ['calls'] });
     } catch (e) {
       toast.error(e?.message || 'The sync failed');
@@ -89,7 +101,7 @@ export default function StudentCalls() {
   const exportCsv = () => {
     const head = ['When', 'Student', 'Code', 'Number', 'Direction', 'Result', 'Who', 'Extension', 'Talk (seconds)', 'Ring (seconds)', 'Recorded'];
     const lines = [head, ...rows.map(c => [
-      new Date(c.started_at).toLocaleString('en-GB'), c.student_name, c.student_code, c.number, c.direction === 'in' ? 'Incoming' : 'Outgoing',
+      new Date(c.started_at).toLocaleString('en-GB'), c.not_student ? 'Not a student' : c.student_name, c.student_code, c.number, c.direction === 'in' ? 'Incoming' : 'Outgoing',
       RESULTS[c.status]?.label || c.status, c.user_name || c.agent_name, c.extension, c.talk_seconds, c.ring_seconds, c.recordings ? 'yes' : 'no',
     ])];
     const csv = lines.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
@@ -109,7 +121,7 @@ export default function StudentCalls() {
           <div>
             <PageTitle eyebrow="Students" icon={PhoneIncoming}>Calls</PageTitle>
             <p className="mt-2 max-w-3xl text-sm text-slate-500 sm:text-base">
-              Every call with a student through 3CX — in or out, answered or missed, who took it, how long, and the recording.
+              Every 3CX call our people made or took — with students, and with other numbers — in or out, answered or missed, who took it, how long, and the recording.
             </p>
           </div>
           {data?.can_sync && (
@@ -141,19 +153,20 @@ export default function StudentCalls() {
                 <table className="w-full text-sm">
                   <thead className="sticky top-0 z-10">
                     <tr className="border-b bg-slate-50">
-                      <TH>Person</TH><TH right>Calls</TH><TH right>Answered</TH><TH right>Missed</TH><TH right>No answer</TH><TH right>Talk time</TH><TH right>Average call</TH>
+                      <TH>Person</TH>{teams.length > 0 && <TH>Team</TH>}<TH right>Calls</TH><TH right>Answered</TH><TH right>Missed</TH><TH right>No answer</TH><TH right>Talk time</TH><TH right>Average call</TH>
                     </tr>
                   </thead>
                   <tbody>
                     {people.map(p => (
                       <tr key={p.key}
-                        title={person === p.key ? 'Show everyone' : `Show only ${p.name}'s calls`}
-                        onClick={() => setPerson(person === p.key ? EVERYONE : p.key)}
-                        className={`cursor-pointer border-b border-slate-100 hover:bg-cyan-50/40 ${person === p.key ? 'bg-cyan-50' : ''}`}>
+                        title={personKeys.includes(p.key) ? `Leave out ${p.name}` : `Add ${p.name}'s calls to the filter`}
+                        onClick={() => togglePerson(p.key)}
+                        className={`cursor-pointer border-b border-slate-100 hover:bg-cyan-50/40 ${personKeys.includes(p.key) ? 'bg-cyan-50' : ''}`}>
                         <td className="px-3 py-2.5">
                           <div className={p.key === '-' ? 'text-slate-500' : 'font-medium text-slate-800'}>{p.name}</div>
                           {p.extension && !p.name.includes(p.extension) && <div className="text-xs text-slate-400">Ext {p.extension}{!p.user_id && ' · not linked to a portal user'}</div>}
                         </td>
+                        {teams.length > 0 && <td className="px-3 py-2.5 text-slate-600">{p.team_name || dash}</td>}
                         <td className="tabular px-3 py-2.5 text-right font-medium text-slate-800">{p.calls}</td>
                         <td className="tabular px-3 py-2.5 text-right text-emerald-700">{p.answered || dash}</td>
                         <td className="tabular px-3 py-2.5 text-right text-rose-600">{p.missed || dash}</td>
@@ -193,10 +206,23 @@ export default function StudentCalls() {
                   <SelectItem value="out">Outgoing</SelectItem>
                 </SelectContent>
               </Select>
-              {named.length > 1 && (
+              <Select value={who} onValueChange={(v) => v && setWho(v)}>
+                <SelectTrigger className="h-9 w-40"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All calls</SelectItem>
+                  <SelectItem value="students">Students only</SelectItem>
+                </SelectContent>
+              </Select>
+              {(teams.length > 1 || teamIds.length > 0) && (
+                <div className="w-56">
+                  <MultiSelect value={teamIds} onChange={pickTeams} options={teamOptions}
+                    allLabel="All teams" noun="team" searchPlaceholder="Team…" />
+                </div>
+              )}
+              {(named.length > 1 || personKeys.length > 0) && (
                 <div className="w-64">
-                  <SearchableSelect value={person} onValueChange={(v) => v && setPerson(v)} options={personOptions}
-                    noneLabel="Everyone" noneValue={EVERYONE} placeholder="Everyone" searchPlaceholder="Name or extension…" />
+                  <MultiSelect value={personKeys} onChange={setPersonKeys} options={personOptions}
+                    allLabel="Everyone" noun="person" nounPlural="people" searchPlaceholder="Name or extension…" />
                 </div>
               )}
               <div className="relative">
@@ -220,14 +246,18 @@ export default function StudentCalls() {
                   ) : error ? (
                     <tr><td colSpan={7} className="py-12 text-center text-rose-600">{error.message || 'Could not load the calls'}</td></tr>
                   ) : rows.length === 0 ? (
-                    <tr><td colSpan={7} className="py-12 text-center text-slate-400">{calls.length ? 'No calls match the search.' : 'No calls with students in this period.'}</td></tr>
+                    <tr><td colSpan={7} className="py-12 text-center text-slate-400">{calls.length ? 'No calls match the search.' : 'No calls in this period.'}</td></tr>
                   ) : rows.slice(0, shown).map(c => (
                     <tr key={c.id}
                       className="cursor-pointer border-b border-slate-100 align-top hover:bg-cyan-50/40"
-                      onClick={(e) => { if (!e.target.closest('button, a, audio')) navigate(`${createPageUrl('StudentDetail')}?id=${c.student_id}`); }}>
+                      onClick={(e) => { if (c.student_id && !e.target.closest('button, a, audio')) navigate(`${createPageUrl('StudentDetail')}?id=${c.student_id}`); }}>
                       <td className="whitespace-nowrap px-3 py-2.5 text-slate-700">{fmtWhen(c.started_at)}</td>
                       <td className="px-3 py-2.5">
-                        <Link to={`${createPageUrl('StudentDetail')}?id=${c.student_id}`} className="font-medium text-slate-900 hover:text-blue-600">{c.student_name || 'Student'}</Link>
+                        {c.not_student ? (
+                          <span className="text-slate-500">Not a student</span>
+                        ) : (
+                          <Link to={`${createPageUrl('StudentDetail')}?id=${c.student_id}`} className="font-medium text-slate-900 hover:text-blue-600">{c.student_name || 'Student'}</Link>
+                        )}
                         <div className="whitespace-nowrap text-xs text-slate-400"><span className="font-mono">{c.student_code}</span>{c.student_code && c.number ? ' · ' : ''}{c.number}</div>
                       </td>
                       <td className="px-3 py-2.5"><CallResult call={c} /></td>

@@ -90,18 +90,48 @@ import TargetsManagement from './pages/TargetsManagement';
 import Teams from './pages/Teams';
 import TeamDetail from './pages/TeamDetail';
 import InactivityTransfers from './pages/InactivityTransfers';
+import StudentWorkflow from './pages/StudentWorkflow';
+import Mt5Calls from './pages/Mt5Calls';
 import StudentFollowups from './pages/StudentFollowups';
 import OverdueFollowups from './pages/OverdueFollowups';
 import StudentCalls from './pages/StudentCalls';
+import MeetingRequests from './pages/MeetingRequests';
 import MentorCalendar from './pages/MentorCalendar';
+import Programs from './pages/Programs';
 import Tickets from './pages/Tickets';
 import Transactions from './pages/Transactions';
 import TransactionTags from './pages/TransactionTags';
 import WhatsApp from './pages/WhatsApp';
 import PaymentLinks from './pages/PaymentLinks';
+import CourseUpgrades from './pages/CourseUpgrades';
 import ClassCompletions from './pages/ClassCompletions';
+import LiveNotJoined from './pages/LiveNotJoined';
+import MessageLogs from './pages/MessageLogs';
+import MeetingsDone from './pages/MeetingsDone';
+import MeetingsReport from './pages/MeetingsReport';
 import SupportTickets from './pages/SupportTickets';
+import LmsRequests from './pages/LmsRequests';
+import Exams from './pages/Exams';
+import DepositReport from './pages/DepositReport';
+import WithdrawalReport from './pages/WithdrawalReport';
+import FundingRequestReport from './pages/FundingRequestReport';
+import BonusReport from './pages/BonusReport';
+import CommissionReport from './pages/CommissionReport';
+import ZohoInvoices from './pages/ZohoInvoices';
 import NotOnboarded from './pages/NotOnboarded';
+import InactiveStudents from './pages/InactiveStudents';
+import InstructorReviews from './pages/InstructorReviews';
+import MentorReport from './pages/MentorReport';
+import MyKpis from './pages/MyKpis';
+import MentorLeaderboard from './pages/MentorLeaderboard';
+import Reminders from './pages/Reminders';
+import VoiceRecordings from './pages/VoiceRecordings';
+import CsTvExtras from './pages/CsTvExtras';
+import MyWallet from './pages/MyWallet';
+import BalancePayments from './pages/BalancePayments';
+import DuplicateStudents from './pages/DuplicateStudents';
+import BonusApprovals from './pages/BonusApprovals';
+import NotCreditedYet from './pages/NotCreditedYet';
 import __Layout from './Layout.jsx';
 
 
@@ -149,18 +179,48 @@ export const PAGES = {
     "Teams": Teams,
     "TeamDetail": TeamDetail,
     "InactivityTransfers": InactivityTransfers,
+    "StudentWorkflow": StudentWorkflow,
+    "Mt5Calls": Mt5Calls,
     "StudentFollowups": StudentFollowups,
     "OverdueFollowups": OverdueFollowups,
     "NotOnboarded": NotOnboarded,
+    "InactiveStudents": InactiveStudents,
+    "InstructorReviews": InstructorReviews,
+    "MentorReport": MentorReport,
+    "MyKpis": MyKpis,
+    "MentorLeaderboard": MentorLeaderboard,
+    "Reminders": Reminders,
+    "VoiceRecordings": VoiceRecordings,
+    "CsTvExtras": CsTvExtras,
+    "MyWallet": MyWallet,
+    "BalancePayments": BalancePayments,
+    "DuplicateStudents": DuplicateStudents,
+    "BonusApprovals": BonusApprovals,
+    "NotCreditedYet": NotCreditedYet,
     "StudentCalls": StudentCalls,
     "MentorCalendar": MentorCalendar,
+    "MeetingRequests": MeetingRequests,
+    "Programs": Programs,
     "Tickets": Tickets,
     "Transactions": Transactions,
     "TransactionTags": TransactionTags,
     "WhatsApp": WhatsApp,
     "PaymentLinks": PaymentLinks,
+    "CourseUpgrades": CourseUpgrades,
     "ClassCompletions": ClassCompletions,
+    "LiveNotJoined": LiveNotJoined,
+    "MessageLogs": MessageLogs,
+    "MeetingsDone": MeetingsDone,
+    "MeetingsReport": MeetingsReport,
     "SupportTickets": SupportTickets,
+    "LmsRequests": LmsRequests,
+    "Exams": Exams,
+    "DepositReport": DepositReport,
+    "WithdrawalReport": WithdrawalReport,
+    "FundingRequestReport": FundingRequestReport,
+    "BonusReport": BonusReport,
+    "CommissionReport": CommissionReport,
+    "ZohoInvoices": ZohoInvoices,
 }
 
 export const pagesConfig = {

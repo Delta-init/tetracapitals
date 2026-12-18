@@ -4,15 +4,23 @@ import { useQuery } from '@tanstack/react-query';
 import { motion, AnimatePresence } from 'framer-motion';
 import { createPageUrl } from './utils';
 import { base44 } from '@/api/base44Client';
-import { Menu, X, LogOut, PanelLeftClose, PanelLeftOpen, ShieldAlert } from 'lucide-react';
+import { Menu, X, LogOut, PanelLeftClose, PanelLeftOpen, ShieldAlert, ChevronDown, Gem, ExternalLink } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import ImpersonationBanner from './components/utils/ImpersonationBanner';
 import NotificationBell from './components/utils/NotificationBell';
 import { getEffectiveUser } from './components/utils/ImpersonationContext';
+import { displayCurrency, setDisplayCurrency, setUsdPerInr, USD_PER_INR } from './components/utils/displayCurrency';
+import { locationByUser, isAllTeamsCsManager } from './components/utils/teams';
+import { filterTicketsByRole } from './components/utils/TicketAccessControl';
 import { EASE } from '@/components/motion';
-import { NAV_ITEMS, NAV_GROUPS, GROUP_OF, humanize, pageBlockedFor } from '@/components/utils/navigation';
-import { readsClosedOnly } from '@/components/utils/roles';
+import { NAV_ITEMS, NAV_GROUPS, NESTED_GROUPS, GROUP_OF, ROLE_HOME, ROLE_ONLY_PAGES, humanize, pageBlockedFor, HRMS_DGO_POINTS_URL, showsDgoPointsLink } from '@/components/utils/navigation';
+import { readsClosedOnly, pageRoleOf, BUILTIN_ROLE_NAMES } from '@/components/utils/roles';
 import { CallFlowProvider } from '@/components/followups/CallFlow';
+import MeetingOutcomeGate from '@/components/meetings/MeetingOutcomeGate';
+import MeetingStatusGate from '@/components/meetings/MeetingStatusGate';
+import { TodaySchedulePopup } from '@/components/dashboard/TodaySchedule';
+import { LiveNotJoinedPopup, useLiveNotJoined } from '@/components/live/LiveNotJoined';
+import { MeetingRequestPopup, useMeetingRequestsWaiting } from '@/components/meetings/meetingRequests';
 import { forgetThisDevice } from '@/components/utils/usePushNotifications';
 
 const initials = (name = '') =>
@@ -28,6 +36,15 @@ export default function Layout({ children, currentPageName }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(() => {
     try { return localStorage.getItem(SIDEBAR_KEY) === '1'; } catch { return false; }
+  });
+  // Nested sidebar groups (Reports) the person closed — remembered on this device; the open page's group stays open.
+  const [closedGroups, setClosedGroups] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('nav_closed_groups') || '[]'); } catch { return []; }
+  });
+  const toggleGroup = (g) => setClosedGroups(prev => {
+    const next = prev.includes(g) ? prev.filter(x => x !== g) : [...prev, g];
+    try { localStorage.setItem('nav_closed_groups', JSON.stringify(next)); } catch { /* private window */ }
+    return next;
   });
   const [waUnread, setWaUnread] = useState(0);   // a CS's unread WhatsApp (NotificationBell keeps it)
   const [pendingCounts, setPendingCounts] = useState({
@@ -68,10 +85,35 @@ export default function Layout({ children, currentPageName }) {
     fetchUser();
   }, []);
 
+  // Money in the viewer's currency — INR on a Bangalore team, else AED (the user, 2026-10-14; utils/displayCurrency.js).
+  // The pages are drawn again under the new key when it changes.
+  const [currency, setCurrency] = useState(displayCurrency());
+  // The INR rate, live (2026-11-05): a new one draws the pages again too.
+  const [inrRate, setInrRate] = useState(USD_PER_INR);
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    base44.functions.invoke('getMyCurrency', {})
+      .then(r => { setInrRate(setUsdPerInr(r?.data?.usd_per_inr)); setCurrency(setDisplayCurrency(r?.data?.currency)); })
+      // A server without getMyCurrency yet: their team's location from the people list, as the Teams page reads it.
+      .catch(async () => {
+        try {
+          const users = await base44.entities.User.list();
+          const me = (users || []).find(u => u.id === currentUser.id) || currentUser;
+          const bangalore = !isAllTeamsCsManager(me) && locationByUser(users || [])[currentUser.id] === 'bangalore';
+          setCurrency(setDisplayCurrency(bangalore ? 'INR' : 'AED'));
+        } catch {
+          setCurrency(setDisplayCurrency('AED'));
+        }
+      });
+  }, [currentUser?.id]);
+
   // The Sales role's home is the students they closed, not the Dashboard (nothing there is theirs).
   const navigate = useNavigate();
   useEffect(() => {
-    if (readsClosedOnly(currentUser) && currentPageName === 'Dashboard') navigate(createPageUrl('Students'), { replace: true });
+    if (readsClosedOnly(currentUser) && !ROLE_HOME[pageRoleOf(currentUser)] && currentPageName === 'Dashboard') navigate(createPageUrl('Students'), { replace: true });
+    // A role with a home of its own (a broker admin: MT5 Approvals) starts there.
+    const home = ROLE_HOME[pageRoleOf(currentUser)];
+    if (home && currentPageName === 'Dashboard') navigate(createPageUrl(home), { replace: true });
   }, [currentUser, currentPageName]);
 
   // Load the current user's role so the sidebar can respect its page permissions.
@@ -114,6 +156,10 @@ export default function Layout({ children, currentPageName }) {
         let pendingTickets = 0;
         if (['super_admin', 'academic_admin', 'broker_admin', 'chief_mentor', 'senior_mentor', 'junior_mentor'].includes(role)) {
           pendingTickets = tickets.filter(t => ['open', 'in_progress'].includes(t.status)).length;
+        } else if (role === 'cs_manager') {
+          // Their own location's only (2026-10-14).
+          const people = await base44.entities.User.list().catch(() => []);
+          pendingTickets = filterTicketsByRole(currentUser, tickets, people || []).filter(t => t.created_by_id !== currentUser.id && ['open', 'in_progress'].includes(t.status)).length;
         }
 
         // Count pending retention assignments
@@ -163,17 +209,47 @@ export default function Layout({ children, currentPageName }) {
   // admin can't lock themselves out of re-enabling pages.
   const allowedPages = currentUser?.app_role === 'super_admin' ? null : myRole?.page_permissions;
   const filteredNavigation = navigation.filter(item => {
-    if (item.hidden) return false;
-    if (pageBlockedFor(currentUser?.app_role, item.name)) return false;
+    // A hidden page can still be a menu item for some roles (`showFor`: the Mentor Leaderboard for mentors, 2026-11-07).
+    if (item.hidden && !item.showFor?.includes(currentUser?.app_role)) return false;
+    if (pageBlockedFor(pageRoleOf(currentUser), item.name)) return false;
+    // A role that sees only certain pages sees exactly those, whatever its page list says (navigation.js ROLE_ONLY_PAGES).
+    if (ROLE_ONLY_PAGES[pageRoleOf(currentUser)]) return ROLE_ONLY_PAGES[pageRoleOf(currentUser)].includes(item.name);
+    // Not the Sales role's, whatever pages its role has (the server refuses them too).
+    if (item.notForSales && readsClosedOnly(currentUser)) return false;
     if (item.everyone) return true;
     if (item.name === 'RolesManagement' && ['super_admin', 'admin'].includes(currentUser?.app_role)) return true;
+    // A CS Manager reads every funding request (2026-10-09), whatever their role's page list says.
+    if (item.name === 'FundingRequests' && currentUser?.app_role === 'cs_manager') return true;
+    // Every CS and CS Manager sees the Leaderboard (2026-10-11), whatever their role's page list says.
+    if (item.name === 'Leaderboard' && ['cs', 'cs_manager'].includes(currentUser?.app_role)) return true;
+    // …and Personnel for CS Managers (2026-10-13): the CS accounts, to View as.
+    if (item.name === 'Personnel' && currentUser?.app_role === 'cs_manager') return true;
+    // …and Tickets: the Academic Head's come to CS Managers too (2026-10-13).
+    if (item.name === 'Tickets' && currentUser?.app_role === 'cs_manager') return true;
+    // …and Instructor Reviews for everyone it's made for (2026-10-22), whatever their role's page list says.
+    if (item.name === 'InstructorReviews' && item.roles.includes(currentUser?.app_role)) return true;
+    // …and the Mentor Report the same way (2026-10-23).
+    if (item.name === 'MentorReport' && item.roles.includes(currentUser?.app_role)) return true;
+    // …and My KPIs (2026-11-09): made after the roles' page lists, so for everyone it's made for.
+    if (item.name === 'MyKpis' && item.roles.includes(currentUser?.app_role)) return true;
+    // …and MT5 calls (2026-12-13): made after the roles' page lists, so for everyone it's made for.
+    if (item.name === 'Mt5Calls' && item.roles.includes(currentUser?.app_role)) return true;
+    // …and Not joined yet and Message Logs (2026-10-29): made after the roles' page lists, so for everyone they're made for.
+    if (['LiveNotJoined', 'MessageLogs', 'MeetingRequests'].includes(item.name) && item.roles.includes(currentUser?.app_role)) return true;
+    // …and Personnel for Chief Mentors (2026-11-17): their own team's members, to see and View as.
+    if (item.name === 'Personnel' && currentUser?.app_role === 'chief_mentor') return true;
     if (Array.isArray(allowedPages)) return allowedPages.includes(item.sameAccessAs || item.name);
     return item.roles.includes('all') || item.roles.includes(currentUser?.app_role);
   });
 
   // Group the visible nav items into labelled sections for the sidebar.
   const groupedNav = NAV_GROUPS
-    .map(group => ({ group, items: filteredNavigation.filter(i => (GROUP_OF[i.name] || 'More') === group) }))
+    .map(group => {
+      const items = filteredNavigation.filter(i => (GROUP_OF[i.name] || 'More') === group);
+      const order = NESTED_GROUPS[group]?.order;
+      const rank = (i) => { const k = order ? order.indexOf(i.name) : -1; return k === -1 ? 999 : k; };
+      return { group, items: order ? [...items].sort((a, b) => rank(a) - rank(b)) : items };
+    })
     .filter(section => section.items.length > 0);
 
   // Support tickets waiting for an answer and waiting on the student (the Support Tickets page's Open and
@@ -185,6 +261,29 @@ export default function Layout({ children, currentPageName }) {
     enabled: !!currentUser && seesTickets,
     refetchInterval: 120_000,
     staleTime: 60_000,
+  });
+  // LMS enrolment requests waiting for a decision (the LMS Requests page's Waiting tab) — from the LMS too.
+  const seesLmsRequests = filteredNavigation.some(i => i.name === 'LmsRequests');
+  const { data: lmsRequestCount } = useQuery({
+    queryKey: ['nav-lms-request-count'],
+    queryFn: async () => (await base44.functions.invoke('getLmsEnrolmentRequestCount', {})).data,
+    enabled: !!currentUser && seesLmsRequests,
+    refetchInterval: 120_000,
+    staleTime: 60_000,
+  });
+
+  // Booked a live class and not joined yet (2026-10-28) — the same check the window uses.
+  const liveNotJoined = useLiveNotJoined(currentUser);
+  // Mentors' meeting requests waiting for this person to time and approve (2026-11-09).
+  const meetingRequests = useMeetingRequestsWaiting(currentUser);
+  // Payment plans from meetings not verified with the student yet (2026-11-09).
+  const { data: payVerify } = useQuery({
+    queryKey: ['payment-verify-count'],
+    queryFn: async () => (await base44.functions.invoke('getPaymentVerifyCount', {})).data,
+    enabled: !!currentUser && ['cs', 'cs_manager'].includes(currentUser.app_role),
+    refetchInterval: 120_000,
+    staleTime: 60_000,
+    retry: false,
   });
 
   // The numbers a page shows in the sidebar, in order, each in the colour its page uses. Payment Links: a Super
@@ -198,18 +297,35 @@ export default function Layout({ children, currentPageName }) {
       cls: navCounts?.not_onboarded_late ? 'bg-rose-500 text-white' : 'bg-amber-400 text-brand-navy',
       title: `new students from finance not onboarded yet${navCounts?.not_onboarded_late ? ` — ${navCounts.not_onboarded_late} over 6 hours` : ''}`,
     }],
+    // Balance payments has no badge since 2026-10-13: what was due there (a sales close's instalments) is followed up in the sales CRMs.
     StudentFollowups: [{ n: navCounts?.followups_today, cls: 'bg-amber-400 text-brand-navy', title: 'follow-ups due today' }],
     OverdueFollowups: [{ n: navCounts?.followups_overdue, cls: 'bg-rose-500 text-white', title: 'overdue follow-ups' }],
+    // Your own reminders due today, overdue ones too (2026-10-28).
+    Reminders: [{ n: navCounts?.reminders_due, cls: 'bg-amber-400 text-brand-navy', title: 'your reminders due today or overdue' }],
     PaymentLinks: [
       { n: navCounts?.payment_links_pending, cls: 'bg-amber-400 text-brand-navy', title: 'payment link requests waiting for you' },
       { n: navCounts?.payment_links_ready, cls: 'bg-emerald-400 text-brand-navy', title: 'payment links ready — not seen yet' },
       { n: navCounts?.payment_links_turned_down, cls: 'bg-rose-500 text-white', title: 'payment link requests turned down — not seen yet' },
     ],
+    MeetingsDone: [{ n: payVerify?.count, cls: 'bg-amber-400 text-brand-navy', title: 'payment plans from meetings to verify with the student' }],
+    MeetingRequests: [{ n: meetingRequests.data?.count, cls: 'bg-amber-400 text-brand-navy', title: 'meeting requests waiting for you to pick the time' }],
+    LiveNotJoined: [{ n: liveNotJoined.data?.counts?.live_students, cls: 'bg-rose-500 text-white', title: 'booked a live class and not joined yet' }],
     ClassCompletions: [{ n: navCounts?.class_completions_open, cls: 'bg-violet-500 text-white', title: 'class completions waiting for a call' }],
+    FundingActivities: [
+      { n: navCounts?.funding_sent_back, cls: 'bg-rose-600 text-white', title: 'funding requests sent back to correct' },
+      // Not decided yet (2026-10-13) — a CS Manager every CS's, anyone else their own.
+      { n: navCounts?.funding_pending, cls: 'bg-amber-400 text-brand-navy', title: 'funding requests not decided yet' },
+    ],
+    BonusApprovals: [
+      { n: navCounts?.bonus_approvals_pending, cls: 'bg-amber-400 text-brand-navy', title: 'MT5 deposits, withdrawals and bonuses waiting for your approval' },
+      // Not credited — its tab here (2026-10-13)
+      { n: navCounts?.credit_requests_open, cls: 'bg-rose-600 text-white', title: 'Bonuses not credited yet, waiting for you' },
+    ],
     SupportTickets: [
       { n: ticketCount?.open, cls: 'bg-amber-400 text-brand-navy', title: 'support tickets waiting for an answer' },
       { n: ticketCount?.waiting, cls: 'bg-sky-400 text-brand-navy', title: 'support tickets waiting on the student' },
     ],
+    LmsRequests: [{ n: lmsRequestCount?.pending, cls: 'bg-amber-400 text-brand-navy', title: 'LMS enrolment requests waiting for a decision' }],
   };
   const pillsOf = (name, compact) => {
     const pills = (PILLS[name] || []).filter(p => p.n > 0);
@@ -231,7 +347,7 @@ export default function Layout({ children, currentPageName }) {
   const pageTitle = activeItem ? (activeItem.label || humanize(activeItem.name)) : humanize(currentPageName);
   const pageGroup = activeItem ? (GROUP_OF[activeItem.name] || 'More') : null;
   // A page this role never gets (navigation.js `notFor`) says so instead of opening.
-  const pageBlocked = pageBlockedFor(currentUser?.app_role, currentPageName);
+  const pageBlocked = pageBlockedFor(pageRoleOf(currentUser), currentPageName);
 
   if (!currentUser) {
     return (
@@ -255,7 +371,57 @@ export default function Layout({ children, currentPageName }) {
     );
   }
 
-  const roleLabel = currentUser.app_role?.replace(/_/g, ' ');
+  const roleLabel = currentUser.role_key ? (BUILTIN_ROLE_NAMES[currentUser.role_key] || currentUser.role_key) : currentUser.app_role?.replace(/_/g, ' ');
+
+  const renderItem = (item, compact, layoutKey, nested = false) => {
+    const isActive = isActiveItem(item);
+    const label = item.label || humanize(item.name);
+    const pills = pillsOf(item.name, compact);
+    return (
+      <Link
+        key={item.name}
+        to={item.href}
+        title={compact ? label : undefined}
+        className={`group relative flex items-center rounded-xl py-2 text-[13.5px] font-medium transition-colors duration-200
+          ${compact ? 'justify-center px-0' : nested ? 'pl-3 pr-3 text-[13px]' : 'px-3'}
+          ${isActive ? 'text-white' : 'text-white/60 hover:bg-white/[0.04] hover:text-white'}`}
+      >
+        {isActive && (
+          <motion.span
+            layoutId={`nav-active-${layoutKey}`}
+            className="absolute inset-0 rounded-xl bg-white/[0.09] ring-1 ring-inset ring-white/10"
+            transition={{ type: 'spring', stiffness: 380, damping: 32 }}
+          >
+            <span className="absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-brand-gradient" />
+          </motion.span>
+        )}
+        <span className={`relative flex min-w-0 items-center ${compact ? '' : 'gap-3'}`}>
+          <item.icon
+            className={`h-[18px] w-[18px] flex-shrink-0 transition-colors ${isActive ? 'text-brand-cyan' : 'text-white/45 group-hover:text-white/80'}`}
+          />
+          {!compact && <span className="truncate">{label}</span>}
+        </span>
+        {pills.length > 0 ? (
+          <span className={compact ? '' : 'relative ml-auto flex items-center gap-1'}>
+            {pills.map(p => (
+              <span
+                key={p.title}
+                title={`${p.n} ${p.title}`}
+                className={`${compact ? 'absolute right-1 top-0.5 h-4 min-w-[16px] px-1 text-[10px]' : 'h-5 min-w-[20px] px-1.5 text-[11px]'} flex items-center justify-center rounded-full font-semibold tabular-nums leading-none ${p.cls}`}
+              >
+                {p.n > 99 ? '99+' : p.n}
+              </span>
+            ))}
+          </span>
+        ) : hasBadge(item.name) && (
+          <span className={`${compact ? 'absolute right-2 top-1.5' : 'relative ml-auto'} flex h-2 w-2`}>
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-brand-mint opacity-75" />
+            <span className="relative inline-flex h-2 w-2 rounded-full bg-brand-mint" />
+          </span>
+        )}
+      </Link>
+    );
+  };
 
   // Render helpers (plain functions, not components, so the nav isn't
   // remounted on every re-render — keeps scroll position and the active pill).
@@ -265,62 +431,57 @@ export default function Layout({ children, currentPageName }) {
         <div key={section.group}>
           {compact ? (
             <div className="mx-auto mb-2 h-px w-6 bg-white/10" />
-          ) : (
+          ) : NESTED_GROUPS[section.group] ? (() => {
+            // One entry with its pages under it (the user, 2026-10-11) — open while one of them is the page.
+            const GroupIcon = NESTED_GROUPS[section.group].icon;
+            const hasActive = section.items.some(isActiveItem);
+            const open = hasActive || !closedGroups.includes(section.group);
+            return (
+              <>
+                <button type="button" onClick={() => toggleGroup(section.group)} aria-expanded={open}
+                  className={`group flex w-full items-center gap-3 rounded-xl px-3 py-2 text-[13.5px] font-medium transition-colors ${hasActive ? 'text-white' : 'text-white/60 hover:bg-white/[0.04] hover:text-white'}`}>
+                  <GroupIcon className={`h-[18px] w-[18px] flex-shrink-0 ${hasActive ? 'text-brand-cyan' : 'text-white/45 group-hover:text-white/80'}`} />
+                  <span className="truncate">{section.group}</span>
+                  <ChevronDown className={`ml-auto h-4 w-4 text-white/40 transition-transform ${open ? '' : '-rotate-90'}`} />
+                </button>
+                {open && (
+                  <div className="ml-5 mt-0.5 space-y-0.5 border-l border-white/10 pl-2">
+                    {section.items.map((item) => renderItem(item, compact, layoutKey, true))}
+                  </div>
+                )}
+              </>
+            );
+          })() : (
             <p className="px-3 pb-2 text-[10px] font-semibold uppercase tracking-[0.2em] text-white/35">{section.group}</p>
           )}
-          <div className="space-y-0.5">
-            {section.items.map((item) => {
-              const isActive = isActiveItem(item);
-              const label = item.label || humanize(item.name);
-              const pills = pillsOf(item.name, compact);
-              return (
-                <Link
-                  key={item.name}
-                  to={item.href}
-                  title={compact ? label : undefined}
-                  className={`group relative flex items-center rounded-xl py-2 text-[13.5px] font-medium transition-colors duration-200
-                    ${compact ? 'justify-center px-0' : 'px-3'}
-                    ${isActive ? 'text-white' : 'text-white/60 hover:bg-white/[0.04] hover:text-white'}`}
-                >
-                  {isActive && (
-                    <motion.span
-                      layoutId={`nav-active-${layoutKey}`}
-                      className="absolute inset-0 rounded-xl bg-white/[0.09] ring-1 ring-inset ring-white/10"
-                      transition={{ type: 'spring', stiffness: 380, damping: 32 }}
-                    >
-                      <span className="absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-brand-gradient" />
-                    </motion.span>
-                  )}
-                  <span className={`relative flex min-w-0 items-center ${compact ? '' : 'gap-3'}`}>
-                    <item.icon
-                      className={`h-[18px] w-[18px] flex-shrink-0 transition-colors ${isActive ? 'text-brand-cyan' : 'text-white/45 group-hover:text-white/80'}`}
-                    />
-                    {!compact && <span className="truncate">{label}</span>}
-                  </span>
-                  {pills.length > 0 ? (
-                    <span className={compact ? '' : 'relative ml-auto flex items-center gap-1'}>
-                      {pills.map(p => (
-                        <span
-                          key={p.title}
-                          title={`${p.n} ${p.title}`}
-                          className={`${compact ? 'absolute right-1 top-0.5 h-4 min-w-[16px] px-1 text-[10px]' : 'h-5 min-w-[20px] px-1.5 text-[11px]'} flex items-center justify-center rounded-full font-semibold tabular-nums leading-none ${p.cls}`}
-                        >
-                          {p.n > 99 ? '99+' : p.n}
-                        </span>
-                      ))}
-                    </span>
-                  ) : hasBadge(item.name) && (
-                    <span className={`${compact ? 'absolute right-2 top-1.5' : 'relative ml-auto'} flex h-2 w-2`}>
-                      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-brand-mint opacity-75" />
-                      <span className="relative inline-flex h-2 w-2 rounded-full bg-brand-mint" />
-                    </span>
-                  )}
-                </Link>
-              );
-            })}
-          </div>
+          {(compact || !NESTED_GROUPS[section.group]) && (
+            <div className="space-y-0.5">
+              {section.items.map((item) => renderItem(item, compact, layoutKey))}
+            </div>
+          )}
         </div>
       ))}
+      {showsDgoPointsLink(pageRoleOf(currentUser)) && (
+        <div className="space-y-0.5">
+          {compact && <div className="mx-auto mb-2 h-px w-6 bg-white/10" />}
+          {/* Out to HRMS in a new tab: never the active item here. */}
+          <a
+            href={HRMS_DGO_POINTS_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={compact ? 'DGO Points (opens HRMS)' : undefined}
+            onClick={() => setMobileMenuOpen(false)}
+            className={`group relative flex items-center rounded-xl py-2 text-[13.5px] font-medium transition-colors duration-200
+              ${compact ? 'justify-center px-0' : 'px-3'} text-white/60 hover:bg-white/[0.04] hover:text-white`}
+          >
+            <span className={`relative flex min-w-0 items-center ${compact ? '' : 'gap-3'}`}>
+              <Gem className="h-[18px] w-[18px] flex-shrink-0 text-white/45 transition-colors group-hover:text-white/80" />
+              {!compact && <span className="truncate">DGO Points</span>}
+            </span>
+            {!compact && <ExternalLink className="relative ml-auto h-3.5 w-3.5 text-white/35" aria-hidden="true" />}
+          </a>
+        </div>
+      )}
     </nav>
   );
 
@@ -511,8 +672,16 @@ export default function Layout({ children, currentPageName }) {
                     <Link to="/" className="inline-block text-sm font-medium text-blue-600 hover:underline">Go to the home page</Link>
                   </CardContent></Card>
                 </div>
-              ) : children}
+              ) : <div key={`${currency}:${inrRate}`} className="contents">{children}</div>}
             </CallFlowProvider>
+            {/* How a student meeting went — the mentor's form, open until it is filled */}
+            {currentUser?.id && <MeetingOutcomeGate />}
+            {/* 10 minutes into a student meeting, its CS says what became of it (2026-11-09) */}
+            {currentUser?.id && <MeetingStatusGate />}
+            {/* Mentors and Chiefs: today's LMS classes and meetings, the first time the portal is opened each day (2026-10-28) */}
+            {currentUser?.id && <TodaySchedulePopup currentUser={currentUser} />}
+            {currentUser?.id && <LiveNotJoinedPopup currentUser={currentUser} />}
+            {currentUser?.id && <MeetingRequestPopup currentUser={currentUser} />}
           </motion.div>
         </main>
       </div>

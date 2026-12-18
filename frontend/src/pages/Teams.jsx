@@ -18,7 +18,7 @@ import TeamDialog from '@/components/teams/TeamDialog';
 import { logAction } from '@/components/utils/AuditLogger';
 import { getEffectiveUser } from '@/components/utils/ImpersonationContext';
 import { isMentorRole } from '@/components/utils/roles';
-import { teamRootId } from '@/components/utils/teams';
+import { teamRootId, isAllTeamsCsManager, LOCATIONS, teamLocationOf, locationLabel, userLocationIn } from '@/components/utils/teams';
 
 // Admin roles that may see EVERY team (not just their own).
 const ADMIN_VIEWERS = ['super_admin', 'admin', 'broker_admin', 'academic_head', 'academic_admin', 'admin_supervisor', 'finance_admin'];
@@ -43,18 +43,29 @@ export default function Teams() {
     enabled: !!currentUser,
   });
   const [q, setQ] = useState('');
+  const [loc, setLoc] = useState('all');   // Dubai / Bangalore (2026-10-10)
   const queryClient = useQueryClient();
   const [dialog, setDialog] = useState({ open: false, mode: 'create', team: null });
   const [toDelete, setToDelete] = useState(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState(null);
 
+  // A CS reports to the CS Manager over every team first, then their own Up Head (the user, 2026-10-08) — as commission pays.
+  const overAllName = users.find(isAllTeamsCsManager)?.full_name;
+  const reportsTo = (m) => {
+    if (isAllTeamsCsManager(m)) return 'over every team';
+    const viaManager = overAllName && m.app_role === 'cs' && users.find(u => u.id === m.up_head_id)?.app_role !== 'cs_manager';
+    if (viaManager) return `↳ reports to ${overAllName}${m.up_head_name ? ` → ${m.up_head_name}` : ''}`;
+    return m.up_head_name ? `↳ reports to ${m.up_head_name}` : 'top of chain';
+  };
   const { teams, unassigned, isAdmin } = useMemo(() => {
     const byId = {};
     for (const u of users) byId[u.id] = u;
     // Only staff-tier people belong to teams (mentors + custom roles like cs /
     // cs_manager / chief_mentor). Admins aren't part of a mentor team.
-    const staff = users.filter(u => isMentorRole(u.app_role));
+    // A CS Manager over every team (backend lib/scope isAllTeamsCsManager) is shown in each team, not on their own.
+    const overAll = users.filter(isAllTeamsCsManager);
+    const staff = users.filter(u => isMentorRole(u.app_role) && !isAllTeamsCsManager(u));
 
     const rootOf = (u) => teamRootId(u, byId);
 
@@ -68,17 +79,27 @@ export default function Teams() {
       // A lone person with nobody under them isn't a team yet — bucket them as
       // "unassigned" — unless the team was named (created empty on purpose).
       if (members.length === 1 && !root?.team_name) { unassigned.push(members[0]); continue; }
+      // Over every team — of their own location (2026-10-14: Doney in Dubai's teams, not Bangalore's).
+      members.push(...overAll.filter(m => teamLocationOf(m) === teamLocationOf(root)));
       members.sort((a, b) => (tierIndex(a.app_role) - tierIndex(b.app_role)) || String(a.full_name || '').localeCompare(String(b.full_name || '')));
-      teams.push({ rootId: rid, name: root?.team_name || root?.full_name || '—', root, members });
+      teams.push({ rootId: rid, name: root?.team_name || root?.full_name || '—', root, members, location: teamLocationOf(root) });
     }
     teams.sort((a, b) => b.members.length - a.members.length);
     unassigned.sort((a, b) => String(a.full_name || '').localeCompare(String(b.full_name || '')));
 
     const isAdmin = currentUser && ADMIN_VIEWERS.includes(currentUser.app_role);
-    if (!isAdmin && currentUser) {
+    // A CS Manager sees every team (2026-10-09) — to reach any CS's View as. A Chief Mentor only their own again
+    // (2026-11-17: "their team members only"; 13–17 Nov they saw their location's).
+    const seesLocation = currentUser?.app_role === 'cs_manager';
+    if (!isAdmin && currentUser && !seesLocation && !isAllTeamsCsManager(users.find(u => u.id === currentUser.id) || currentUser)) {
       // Non-admins: only the team they belong to. A Chief roots their own team.
       const myRoot = rootOf(currentUser);
       return { teams: teams.filter(t => t.rootId === myRoot), unassigned: [], isAdmin };
+    }
+    // A CS Manager: their own location's teams only (2026-10-14).
+    if (!isAdmin && seesLocation) {
+      const mine = userLocationIn(users, currentUser.id);
+      return { teams: teams.filter(t => t.location === mine), unassigned: [], isAdmin };
     }
     return { teams, unassigned, isAdmin };
   }, [users, currentUser]);
@@ -86,9 +107,9 @@ export default function Teams() {
   // Search filters members within teams (and the team name).
   const needle = q.trim().toLowerCase();
   const match = (u) => !needle || String(u.full_name || '').toLowerCase().includes(needle) || String(u.email || '').toLowerCase().includes(needle) || String(u.app_role || '').toLowerCase().includes(needle);
-  const visibleTeams = needle
+  const visibleTeams = (needle
     ? teams.map(t => ({ ...t, members: t.members.filter(match) })).filter(t => t.members.length > 0 || t.name.toLowerCase().includes(needle))
-    : teams;
+    : teams).filter(t => loc === 'all' || t.location === loc);
   const visibleUnassigned = needle ? unassigned.filter(match) : unassigned;
 
   const totalMembers = teams.reduce((s, t) => s + t.members.length, 0);
@@ -142,6 +163,11 @@ export default function Teams() {
               <Search className="h-4 w-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <Input value={q} onChange={e => setQ(e.target.value)} placeholder="Search name, email, role…" className="pl-9 h-9" />
             </div>
+            <div className="flex rounded-md border bg-white p-0.5 text-xs">
+              {[{ value: 'all', label: 'All' }, ...LOCATIONS].map(l => (
+                <button key={l.value} type="button" onClick={() => setLoc(l.value)} className={`rounded px-2.5 py-1.5 font-medium ${loc === l.value ? 'bg-brand-navy text-white' : 'text-slate-600 hover:bg-slate-50'}`}>{l.label}</button>
+              ))}
+            </div>
             {canManage && (
               <Button onClick={() => setDialog({ open: true, mode: 'create', team: null })} className="whitespace-nowrap">
                 <Plus className="h-4 w-4" /> Create team
@@ -186,6 +212,7 @@ export default function Teams() {
                         <p className="mt-1 text-xs text-slate-500">
                           Led by <span className="font-semibold text-slate-700">{team.root?.full_name}</span>
                           {' · '}{team.members.length} member{team.members.length !== 1 ? 's' : ''}
+                          {' · '}<span className={`rounded-full px-1.5 py-0.5 text-[11px] font-semibold ${team.location === 'bangalore' ? 'bg-amber-100 text-amber-800' : 'bg-sky-100 text-sky-800'}`}>{locationLabel(team.location)}</span>
                         </p>
                       </div>
                       {canManage && (
@@ -220,7 +247,7 @@ export default function Teams() {
                           {people.map(m => (
                             <div key={m.id} className="flex items-center justify-between gap-2 pl-4">
                               <span className="font-medium text-gray-900 text-sm">{m.full_name}</span>
-                              <span className="text-xs text-gray-400 truncate">{m.up_head_name ? `↳ reports to ${m.up_head_name}` : 'top of chain'}</span>
+                              <span className="text-xs text-gray-400 truncate">{reportsTo(m)}</span>
                             </div>
                           ))}
                         </div>

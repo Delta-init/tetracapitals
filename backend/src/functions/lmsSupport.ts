@@ -6,6 +6,8 @@ import { userCanReadDoc, userCanListEntity } from "../entities/crud";
 import { buildScopeFilter } from "../lib/scope";
 import { recordHistory } from "../students/history";
 import { callLms, lmsConfigured, LmsError } from "../lib/lms";
+import { status as whatsAppStatus, sendText, intlNumbers } from "../whatsapp/service";
+import { isCsLike } from "../lib/roles";
 
 /* The LMS answers for at most this many addresses at a time; a few asks at once. */
 const LMS_BATCH = 500;
@@ -87,14 +89,14 @@ function studentCard(s: any, lms: any) {
 }
 
 /** A failed ask, as the page says it — an LMS without the many-students ask yet says so. */
-function lmsTrouble(err: unknown) {
+export function lmsTrouble(err: unknown) {
   const message = err instanceof LmsError ? err.message : "The LMS could not be asked";
   const notYet = /not found|no route|cannot post|email must be one address/i.test(message);
   return notYet ? "The LMS doesn't share tickets this way yet — it needs its update" : message;
 }
 
 /** The students in `scope` (null: everyone) with an email — one record an address: the LMS knows a person by it, and so do their tickets. */
-async function studentsByEmail(scope: Record<string, any> | null): Promise<Map<string, any>> {
+export async function studentsByEmail(scope: Record<string, any> | null): Promise<Map<string, any>> {
   const students = (await col("students")
     .find(scope ? { $and: [scope, { email: { $regex: "@" } }] } : { email: { $regex: "@" } }, {
       projection: { full_name: 1, student_code: 1, email: 1, phone: 1, country: 1, primary_mentor_name: 1, team_name: 1, enrolment_status: 1 },
@@ -109,7 +111,7 @@ async function studentsByEmail(scope: Record<string, any> | null): Promise<Map<s
 }
 
 /** Their tickets in the LMS — only theirs — and what each gave the LMS to be reached by. Throws when the LMS can't be asked. */
-async function lmsTicketsOf(byEmail: Map<string, any>): Promise<{ tickets: any[]; contact: Map<string, any> }> {
+export async function lmsTicketsOf(byEmail: Map<string, any>): Promise<{ tickets: any[]; contact: Map<string, any> }> {
   const emails = [...byEmail.keys()];
   const batches: string[][] = [];
   for (let i = 0; i < emails.length; i += LMS_BATCH) batches.push(emails.slice(i, i + LMS_BATCH));
@@ -210,12 +212,49 @@ async function ticketStudent(body: any, user: AuthUser): Promise<{ student: any;
 const lmsRefusal = (err: unknown) =>
   err instanceof LmsError ? error(err.message.replace(/^The LMS would not [^:]+: /, ""), err.status === 502 ? 502 : 409) : error("The LMS could not be asked", 502);
 
+/* Tickets whose answer has gone to the student on WhatsApp: the first WhatsApp carries their problem, later ones
+   only the answer (the user, 2026-10-07). Keyed by the LMS ticket id. */
+const TICKET_WHATSAPP = "lms_ticket_whatsapp";
+
 /**
- * POST /api/functions/answerLmsTicket { studentId, ticketId, body }
+ * The answer, on WhatsApp too — from the answering CS's own WhatsApp, as the onboarding welcome goes, to the
+ * student's first number here. The first for a ticket starts with the problem they raised; later ones are just the
+ * answer. Never stops the answer: what didn't go is said why. → { sent, to?, with_problem?, why_not? }
+ */
+async function answerOnWhatsApp(user: AuthUser, student: any, ticketId: string, ticket: any, answer: string) {
+  if (!isCsLike(user.app_role)) return { sent: false, why_not: "WhatsApp goes from a CS's own WhatsApp — only a CS or CS Manager can send it" };
+  if (whatsAppStatus(user.id).status !== "connected") return { sent: false, why_not: "Your WhatsApp is not linked — link it on the WhatsApp page" };
+  const to = intlNumbers(student.phone)[0];
+  if (!to) return { sent: false, why_not: "The student has no phone number here" };
+  const first = !(await col<any>(TICKET_WHATSAPP).findOne({ _id: ticketId }));
+  const problem = String((ticket?.messages ?? []).find((m: any) => m?.from === "student")?.body ?? "").trim();
+  const subject = str(ticket?.subject, 150);
+  const text = first
+    ? [`*Your support ticket${subject ? `: ${subject}` : ""}*`, problem ? `You wrote: "${problem.length > 1000 ? `${problem.slice(0, 1000)}…` : problem}"` : "", "", answer]
+        .filter((line, i) => line || i === 2).join("\n")
+    : answer;
+  try {
+    await sendText({ id: user.id, name: who(user) }, to, text);
+  } catch (err) {
+    return { sent: false, why_not: err instanceof Error ? err.message : "WhatsApp did not answer" };
+  }
+  const now = new Date().toISOString();
+  await col<any>(TICKET_WHATSAPP).updateOne(
+    { _id: ticketId },
+    { $setOnInsert: { student_id: String(student._id), first_at: now, first_by: user.id }, $set: { last_at: now }, $inc: { sent: 1 } },
+    { upsert: true },
+  );
+  return { sent: true, to, with_problem: first };
+}
+
+/**
+ * POST /api/functions/answerLmsTicket { studentId, ticketId, body, whatsapp = true }
  * An answer on the student's ticket in the Delta LMS: from the user's own LMS account (found by their
  * email) when they have one as staff — the student sees their name — else from the LMS's shared support
  * account, signed with their name. The ticket then waits on the student, and the LMS tells them. For
- * whoever may see the student. Noted in the student's history. → { ticket, from: "own" | "shared" }
+ * whoever may see the student. With `whatsapp` (on unless false) the answer goes to the student on WhatsApp too —
+ * the first time for a ticket with their problem above it (answerOnWhatsApp). Noted in the student's history.
+ * → { ticket, from: "own" | "shared", whatsapp: { sent, to?, with_problem?, why_not? } | null }
  */
 export async function answerLmsTicket(req: Request, user: AuthUser): Promise<Response> {
   const body: any = await req.json().catch(() => ({}));
@@ -236,6 +275,7 @@ export async function answerLmsTicket(req: Request, user: AuthUser): Promise<Res
     return lmsRefusal(err);
   }
   ticketCounts.clear();   // the sidebar's numbers change
+  const whatsapp = body?.whatsapp === false ? null : await answerOnWhatsApp(user, found.student, found.ticketId, ticket, text);
   await recordHistory([{
     student_id: String(found.student._id),
     at: new Date().toISOString(),
@@ -243,9 +283,9 @@ export async function answerLmsTicket(req: Request, user: AuthUser): Promise<Res
     text: `Answered the LMS ticket “${str(ticket?.subject, 120) || "a ticket"}”: ${text.length > 140 ? `${text.slice(0, 140)}…` : text}`,
     by_id: user.id,
     by_name: who(user),
-    to: { ticket_id: found.ticketId, status: ticket?.status ?? "", from: from ?? "" },
+    to: { ticket_id: found.ticketId, status: ticket?.status ?? "", from: from ?? "", ...(whatsapp?.sent ? { whatsapp: whatsapp.to } : {}) },
   }]);
-  return json({ ticket, from: from ?? "" });
+  return json({ ticket, from: from ?? "", whatsapp });
 }
 
 /**

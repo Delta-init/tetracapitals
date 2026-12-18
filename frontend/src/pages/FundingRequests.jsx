@@ -1,3 +1,4 @@
+import { localFromUsd } from '@/components/utils/displayCurrency';
 import React, { useState, useEffect } from 'react';
 import PageHeader from '@/components/common/PageHeader';
 import { Paged, TablePagination } from '@/components/common/TablePagination';
@@ -20,6 +21,7 @@ import ProcessFundingDialog from "../components/funding/ProcessFundingDialog.jsx
 import AddTransactionDialog from "../components/funding/AddTransactionDialog";
 import BulkImportDialog from "../components/funding/BulkImportDialog";
 import TagChips from "../components/funding/TagChips";
+import MeetingByDialog, { MeetingByCell } from "../components/funding/MeetingByDialog";
 import { 
   canProcessFundingTransaction,
   canCreateFundingTransaction,
@@ -31,8 +33,11 @@ import { useFinanceLink, WithAccountsBadge, FinanceApprovalNote } from "../compo
 import { toast } from "sonner";
 import { format } from "date-fns";
 import { logAction } from "../components/utils/AuditLogger";
-import { PaymentDetails } from "../components/funding/FundingRequestForm";
-import MeetingByDialog, { MeetingByCell } from "../components/funding/MeetingByDialog";
+import { methodsOf, methodsText } from "../components/funding/payments";
+import { AED_PER_USD, USD_PER_INR, requestMt5Email } from "../components/funding/FundingRequestForm";
+import { AmountCell, PaidCell, InvoiceCell, SourceCell, studentInfoOf, sourceOf, bonusUsdOf, receivedOf, paidLines, paidText as paidLineText, invoicesOf, sourceLabel } from "../components/funding/mt5Cells";
+import { CopyText } from "../components/funding/corrections";
+import { DeleteFundingButton } from "../components/funding/DeleteFundingRequest";
 
 export default function FundingRequests() {
   const [currentUser, setCurrentUser] = useState(null);
@@ -57,8 +62,9 @@ export default function FundingRequests() {
   const [creditsTx, setCreditsTx] = useState(null); // transaction whose commission breakdown is open
 
   const queryClient = useQueryClient();
-  // New deposits are approved by Delta Finance's accountants: while they have
-  // one it shows "With accounts" here, and cannot be approved or rejected.
+  // New bonuses are approved by Delta Finance's accountants first (deposits sent
+  // there before 2026-10-10 too): while they have one it shows "With accounts"
+  // here, and cannot be approved or rejected.
   const financeOn = useFinanceLink();
   const withAccounts = (t) => isWithAccounts(t, financeOn);
 
@@ -202,7 +208,8 @@ export default function FundingRequests() {
     });
   }
   if (filterPaymentMethod !== 'all') {
-    filteredTransactions = filteredTransactions.filter(t => t.payment_method === filterPaymentMethod);
+    // Any of its payments' methods — part by card and part in cash is under both.
+    filteredTransactions = filteredTransactions.filter(t => methodsOf(t).includes(filterPaymentMethod));
   }
   if (filterTag !== 'all') {
     filteredTransactions = filteredTransactions.filter(t => Array.isArray(t.tags) && t.tags.includes(filterTag));
@@ -235,7 +242,9 @@ export default function FundingRequests() {
         has(t.transaction_id) ||
         has(t.user_id) ||
         has(t.meeting_mentor_name) ||
-        has(student?.email);
+        has(student?.email) ||
+        // …or the MT5 email it went on (2026-11-10)
+        has(requestMt5Email(t, student));
     });
   }
 
@@ -246,7 +255,7 @@ export default function FundingRequests() {
   const uniqueMentors = [...new Set(transactions.map(t => t.primary_mentor_name))].filter(Boolean);
   
   // Get unique payment methods for filter
-  const uniquePaymentMethods = [...new Set(transactions.map(t => t.payment_method))].filter(Boolean).sort();
+  const uniquePaymentMethods = [...new Set(transactions.flatMap(t => methodsOf(t)))].filter(Boolean).sort();
 
   const canProcess = canProcessFundingTransaction(currentUser.app_role);
   const canCreate = canCreateFundingTransaction(currentUser.app_role);
@@ -477,27 +486,51 @@ export default function FundingRequests() {
       return stringValue;
     };
 
+    // Collected (AED), a plain number for Excel (the user, 2026-11-01): what a direct request says was paid, else the
+    // counsellor's collection on the invoice (finance's paid when none) — at the fixed rates; empty for a deposit or
+    // withdrawal, and when nothing was collected.
+    const toAed = (n, cur) => (Number(n) || 0) * (cur === 'USD' ? AED_PER_USD : cur === 'INR' ? USD_PER_INR * AED_PER_USD : 1);
+    const collectedAedOf = (row) => {
+      if (row.type !== 'BONUS' || row.bonus_credit === 'course_upgrade') return '';
+      const cp = row.course_payment;
+      let aed = 0;
+      if (receivedOf(row)) {
+        aed = Number(cp?.paid_today_aed) > 0 ? Number(cp.paid_today_aed)
+          : Number(row.amount_aed) > 0 ? Number(row.amount_aed) : toAed(row.amount_original, row.amount_currency || 'AED');
+      } else {
+        aed = invoicesOf(row).reduce((sum, f) => sum + toAed(f.collected ?? f.paid, f.currency || 'AED'), 0);
+      }
+      return aed > 0 ? aed.toFixed(2) : '';
+    };
+
     const csvContent = [
-      ['Requested Date', 'Type', 'Status', 'Student Name', 'Student Email', 'Student Code', 'CS', 'Added By', 'Meeting Conducted By', 'MT5 Login', 'Amount USD', 'Payment Method', 'Tags', 'User ID', 'Transaction ID', 'Approved By', 'Approved Date', 'Notes'].join(','),
+      ['Requested Date', 'Type', 'Status', 'Student Name', 'Student Email', 'MT5 Email', 'Student Code', 'CS', 'Added By', 'Meeting Conducted By', 'MT5 Login', 'Amount to credit USD', 'Paid by the student', 'Collected (AED)', 'Payment Method', 'Tags', 'Finance invoice', 'From', 'Transaction ID', 'Approved By', 'Approved Date', 'Notes'].join(','),
       ...filteredTransactions.map(t => {
         const student = students.find(s => s.id === t.student_id);
         // Tags are stored as a string array; join with "; " so they fit in one CSV cell.
         const tagsStr = Array.isArray(t.tags) ? t.tags.join('; ') : '';
+        const row = { ...t, student: studentInfoOf(student), source: sourceOf(t) };
+        const got = receivedOf(row);
+        const paidText = got ? `Received ${got.received}${got.method ? ` · ${got.method}` : ''}${got.inAed ? ` (≈ ${got.inAed})` : ''}${got.balance ? ` · balance ${got.balance}` : ''}` : paidLines(row).map(paidLineText).join('; ');
         return [
           escapeCSV(t.requested_at ? format(new Date(t.requested_at), 'yyyy-MM-dd HH:mm') : ''),
           escapeCSV(t.type || ''),
           escapeCSV(t.status || ''),
           escapeCSV(t.student_name || ''),
           escapeCSV(student?.email || ''),
+          escapeCSV(requestMt5Email(t, student)),
           escapeCSV(t.student_code || ''),
           escapeCSV(t.primary_mentor_name || ''),
           escapeCSV(t.initiating_mentor_name || t.requested_by_name || ''),
           escapeCSV(t.meeting_mentor_name || ''),
           escapeCSV(t.mt5_login || ''),
-          escapeCSV(t.amount_usd?.toFixed(2) || '0.00'),
-          escapeCSV(t.payment_method || ''),
+          escapeCSV(bonusUsdOf(row).toFixed(2)),
+          escapeCSV(paidText),
+          escapeCSV(collectedAedOf(row)),
+          escapeCSV(methodsText(t)),
           escapeCSV(tagsStr),
-          escapeCSV(t.user_id || ''),
+          escapeCSV([t.sales_close?.invoice_number, ...(row.student?.invoices || []).map(f => f.invoice_number)].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(' ')),
+          escapeCSV(sourceLabel(row)),
           escapeCSV(t.transaction_id || ''),
           escapeCSV(t.approved_by_name || ''),
           escapeCSV(t.approved_at ? format(new Date(t.approved_at), 'yyyy-MM-dd HH:mm') : ''),
@@ -559,7 +592,7 @@ export default function FundingRequests() {
           <StatsCard title="Pending Requests" value={pendingCount} icon={PendingIcon} color="amber" trend="Awaiting review" delay={0.05} />
           <StatsCard title="Approved" value={approvedCount} icon={ApprovedIcon} color="emerald" delay={0.12} />
           <StatsCard title="Rejected" value={rejectedCount} icon={RejectedIcon} color="red" delay={0.19} />
-          <StatsCard title="Pending Amount" value={`$${totalPendingAmount.toFixed(2)}`} icon={AmountIcon} color="cyan" delay={0.26} />
+          <StatsCard title="Pending Amount" value={`$${totalPendingAmount.toFixed(2)}`} trend={localFromUsd(totalPendingAmount, { decimals: true })} icon={AmountIcon} color="cyan" delay={0.26} />
         </div>
 
         {/* Filters */}
@@ -784,17 +817,15 @@ export default function FundingRequests() {
                     <TableHead className="font-semibold">Type</TableHead>
                     <TableHead className="font-semibold">Status</TableHead>
                     <TableHead className="font-semibold">Student</TableHead>
-                    <TableHead className="font-semibold">Email</TableHead>
-                    <TableHead className="font-semibold">Code</TableHead>
-                    <TableHead className="font-semibold">Level</TableHead>
                     <TableHead className="font-semibold">CS</TableHead>
                     <TableHead className="font-semibold">Added By</TableHead>
                     <TableHead className="font-semibold">Meeting By</TableHead>
                     <TableHead className="font-semibold">MT5 Login</TableHead>
-                    <TableHead className="font-semibold">Amount</TableHead>
-                    <TableHead className="font-semibold">Payment</TableHead>
+                    <TableHead className="font-semibold">Amount to credit</TableHead>
+                    <TableHead className="font-semibold">Paid by the student</TableHead>
                     <TableHead className="font-semibold">Product</TableHead>
-                    <TableHead className="font-semibold">User ID</TableHead>
+                    <TableHead className="font-semibold">Finance invoice</TableHead>
+                    <TableHead className="font-semibold">From</TableHead>
                     <TableHead className="font-semibold">Txn ID</TableHead>
                     <TableHead className="font-semibold">Approved By</TableHead>
                     <TableHead className="font-semibold">Rejection Reason</TableHead>
@@ -804,14 +835,16 @@ export default function FundingRequests() {
                 <TableBody>
                   {filteredTransactions.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={['super_admin', 'broker_admin'].includes(currentUser.app_role) ? 19 : 18} className="text-center py-8 text-gray-500">
+                      <TableCell colSpan={['super_admin', 'broker_admin'].includes(currentUser.app_role) ? 17 : 16} className="text-center py-8 text-gray-500">
                         No funding requests found
                       </TableCell>
                     </TableRow>
                   ) : (
                     pageTransactions.map((transaction) => {
                       const student = students.find(s => s.id === transaction.student_id);
-                      
+                      // As MT5 Approvals' rows (components/funding/mt5Cells.jsx): the student and where it came from.
+                      const row = { ...transaction, student: studentInfoOf(student), source: sourceOf(transaction) };
+
                       return (
                       <TableRow key={transaction.id} className="hover:bg-gray-50 transition-colors">
                         {['super_admin', 'broker_admin'].includes(currentUser.app_role) && (
@@ -858,25 +891,18 @@ export default function FundingRequests() {
                           )}
                           <FinanceApprovalNote transaction={transaction} />
                         </TableCell>
-                        <TableCell className="font-medium">{transaction.student_name}</TableCell>
-                        <TableCell className="text-sm">
-                          {student?.email || '-'}
+                        <TableCell className="min-w-[200px]">
+                          <div className="font-medium text-slate-900">{transaction.student_name}</div>
+                          <div className="font-mono text-xs text-slate-400">
+                            {transaction.student_code}
+                            {student?.student_level && <span className="ml-1.5 font-sans">· {student.student_level === 'LEVEL_2' ? 'Level 2' : 'Level 1'}</span>}
+                          </div>
+                          <CopyText text={student?.email} className="mt-0.5" />
                         </TableCell>
-                        <TableCell className="font-mono text-sm text-blue-600">
-                          {transaction.student_code}
+                        <TableCell className="whitespace-nowrap text-sm">
+                          <div className="text-slate-700">{transaction.primary_mentor_name || <span className="text-slate-400">No CS</span>}</div>
+                          {student?.team_name && <div className="text-xs text-slate-400">{student.team_name}</div>}
                         </TableCell>
-                        <TableCell>
-                         {student?.student_level === 'LEVEL_1' ? (
-                           <Badge variant="outline" className="bg-yellow-100 text-yellow-800 border-yellow-200">
-                             Level 1
-                           </Badge>
-                         ) : (
-                           <Badge variant="outline" className="bg-green-100 text-green-800 border-green-200">
-                             Level 2
-                           </Badge>
-                         )}
-                        </TableCell>
-                        <TableCell className="text-sm">{transaction.primary_mentor_name}</TableCell>
                         <TableCell className="text-sm">
                           {transaction.initiating_mentor_name ? (
                             <>
@@ -891,18 +917,24 @@ export default function FundingRequests() {
                         </TableCell>
                         <TableCell className="font-mono text-sm">
                           {transaction.mt5_login || '-'}
+                          {/* The email the MT5 account is under (2026-11-10): the request's, else the student's MT5 or LMS email */}
+                          <div className="font-sans" title="MT5 email">
+                            <CopyText text={requestMt5Email(transaction, student)} className="mt-0.5" />
+                          </div>
                         </TableCell>
-                        <TableCell className="font-semibold text-gray-900">
-                          ${transaction.amount_usd?.toFixed(2)}
-                          <PaymentDetails tx={transaction} />
+                        <TableCell className="whitespace-nowrap">
+                          <AmountCell t={row} original={transaction.amount_currency && transaction.amount_currency !== 'USD' && transaction.amount_original ? `${transaction.amount_currency} ${Number(transaction.amount_original).toLocaleString('en-US', { maximumFractionDigits: 2 })}` : null} />
                         </TableCell>
-                        <TableCell className="text-sm">{transaction.payment_method}</TableCell>
+                        <TableCell className="min-w-[180px] text-xs">
+                          <PaidCell t={row} title={transaction.student_name} />
+                        </TableCell>
                         <TableCell>
                           {transaction.tags && transaction.tags.length > 0
                             ? <TagChips tags={transaction.tags} />
                             : <span className="text-gray-400">-</span>}
                         </TableCell>
-                        <TableCell className="text-sm">{transaction.user_id || '-'}</TableCell>
+                        <TableCell className="min-w-[150px] text-xs"><InvoiceCell t={row} /></TableCell>
+                        <TableCell className="whitespace-nowrap"><SourceCell t={row} /></TableCell>
                         <TableCell className="text-sm font-mono">
                           {transaction.transaction_id || '-'}
                         </TableCell>
@@ -922,7 +954,7 @@ export default function FundingRequests() {
                         </TableCell>
                         <TableCell className="text-sm">
                           {transaction.status === 'REJECTED' && transaction.rejection_reason ? (
-                            <span className="text-red-600 font-medium">{transaction.rejection_reason}</span>
+                            <span className="text-red-600 font-medium">{transaction.finance_approval?.sent_back ? 'Sent back by accounts — correct it and send it again: ' : ''}{transaction.rejection_reason}</span>
                           ) : '-'}
                         </TableCell>
                         <TableCell className="text-right">
@@ -961,6 +993,8 @@ export default function FundingRequests() {
                             >
                               <Award className="h-4 w-4" />
                             </Button>
+                            {/* Pending or rejected: deleted, with a reason — off Delta Finance too (2026-11-12) */}
+                            <DeleteFundingButton tx={transaction} role={currentUser.app_role} />
                           </div>
                         </TableCell>
                       </TableRow>
@@ -1086,8 +1120,17 @@ export default function FundingRequests() {
                     <SelectItem value="AED TRANSFER">AED TRANSFER</SelectItem>
                     <SelectItem value="UPI">UPI</SelectItem>
                     <SelectItem value="CARD PAYMENT">CARD PAYMENT</SelectItem>
+                    {/* POS and Razorpay (the owner, 2026-11-13) */}
+                    <SelectItem value="POS">POS</SelectItem>
                     <SelectItem value="USDT">USDT</SelectItem>
                     <SelectItem value="INR TRANSFER">INR TRANSFER</SelectItem>
+                    <SelectItem value="Razorpay">Razorpay</SelectItem>
+                    {/* Tamara KSA (2026-11-17) */}
+                    <SelectItem value="Tamara KSA">Tamara KSA</SelectItem>
+                    {/* Miles Wallet (2026-12-08) */}
+                    <SelectItem value="Miles Wallet">Miles Wallet</SelectItem>
+                    {/* Tabby DGO (2026-11-18) */}
+                    <SelectItem value="Tabby DGO">Tabby DGO</SelectItem>
                     <SelectItem value="Cash deposit">Cash deposit</SelectItem>
                     <SelectItem value="Cash Withdrawal">Cash Withdrawal</SelectItem>
                     <SelectItem value="Bank Withdrawal">Bank Withdrawal</SelectItem>

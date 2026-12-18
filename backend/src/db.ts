@@ -43,6 +43,14 @@ export async function ensureIndexes(): Promise<void> {
   const d = db();
   await Promise.all([
     d.collection("users").createIndex({ email: 1 }, { unique: true }),
+    // Loyalty commission (functions/loyaltyCommission.ts, 2026-12-05): one row per course and person.
+    d.collection("loyalty_commission_rules").createIndex({ course_key: 1, recipient_id: 1 }, { unique: true }),
+    // Meeting outcomes (students/meetingOutcomes.ts): a student's, newest first; the Stage filter.
+    d.collection("meeting_outcomes").createIndex({ student_ids: 1, filled_at: -1 }),
+    d.collection("students").createIndex({ meeting_stage: 1 }),
+    // The portal's email log (lib/mailer.ts, 2026-10-17): by address, newest first; kept a year.
+    d.collection("email_log").createIndex({ to: 1, at: -1 }),
+    d.collection("email_log").createIndex({ at_date: 1 }, { expireAfterSeconds: 365 * 24 * 60 * 60 }),
     d.collection("users").createIndex({ app_role: 1 }),
     d.collection("students").createIndex({ primary_mentor_id: 1 }),
     d.collection("students").createIndex({ senior_mentor_id: 1 }),
@@ -102,6 +110,15 @@ export async function ensureIndexes(): Promise<void> {
     d.collection("student_calls").createIndex({ user_id: 1, started_at: -1 }),
     d.collection("student_calls").createIndex({ extension: 1, user_id: 1 }),
     d.collection("students").createIndex({ team_id: 1 }),
+    // Merging students (students/merge.ts): one merge of a student at a time — the claim is this unique key, while it runs;
+    // the merges, newest first; a group marked "Not a duplicate"; the closed records' identity on the kept one.
+    d.collection("student_merges").createIndex({ lock_keys: 1 }, { unique: true, partialFilterExpression: { status: "running" } }),
+    d.collection("student_merges").createIndex({ at: -1 }),
+    d.collection("student_duplicate_dismissals").createIndex({ key: 1 }, { unique: true }),
+    d.collection("students").createIndex({ other_codes: 1 }, { sparse: true }),
+    d.collection("students").createIndex({ other_emails: 1 }, { sparse: true }),
+    d.collection("students").createIndex({ other_lms_user_ids: 1 }, { sparse: true }),
+    d.collection("students").createIndex({ other_finance_invoice_ids: 1 }, { sparse: true }),
     d.collection("students").createIndex({ new_for_id: 1 }, { sparse: true }),
     d.collection("students").createIndex({ created_date: -1 }),
     d.collection("student_logs").createIndex({ created_date: -1 }),
@@ -115,6 +132,14 @@ export async function ensureIndexes(): Promise<void> {
     d.collection("retention_assignments").createIndex({ student_id: 1 }),
     d.collection("mentor_targets").createIndex({ mentor_id: 1, period: 1 }),
     d.collection("mentor_points").createIndex({ total_points: -1 }),
+    // Balance payments (finance/feeUpdates.ts, finance/enrolmentPayments.ts, students/balanceReminders.ts).
+    d.collection("students").createIndex({ "course_fees.invoice_id": 1 }, { sparse: true }),
+    d.collection("enrolment_payments").createIndex({ invoice_id: 1, status: 1 }),
+    d.collection("enrolment_payments").createIndex({ "finance_approval.state": 1, "finance_approval.next_attempt_at": 1 }),
+    d.collection("balance_reminders").createIndex({ date: -1, cs_id: 1 }),
+    // Everyone's reminders (2026-10-28): their own by time, and the ones due a notice.
+    d.collection("reminders").createIndex({ owner_id: 1, remind_at: 1 }),
+    d.collection("reminders").createIndex({ done: 1, notified_at: 1, remind_at: 1 }),
   ]);
 
   // One student per LMS account, even if two deliveries of it arrive at once.

@@ -5,8 +5,10 @@ import { toObjectId } from "../lib/id";
 import { mailConfigured, sendMail } from "../lib/mailer";
 import { notify } from "../lib/notify";
 import { isMentorRole } from "../lib/roles";
+import { isAllTeamsCsManager } from "../lib/scope";
 import { CLOSED_STAGES, followupStatus } from "./followups";
 import { loadTeams, type TeamIndex } from "./teams";
+import { IS_STUDENT, OF_A_STUDENT } from "./notStudent";
 
 /* ────────────────────────────────────────────────────────────────────────────
    Follow-up reminder emails. Every day at 10:00 UAE time, everyone whose
@@ -149,7 +151,7 @@ const byUrgency = (a: Item, b: Item) =>
 async function collectDigests(date: string, mentorId?: string): Promise<Digest[]> {
   const followups = (await col("student_followups")
     .find(
-      { stage: { $nin: [...CLOSED_STAGES] }, next_followup_date: { $gt: "", $lte: addDays(date, 1) } },
+      { stage: { $nin: [...CLOSED_STAGES] }, ...OF_A_STUDENT, next_followup_date: { $gt: "", $lte: addDays(date, 1) } },
       { projection: { student_id: 1, target_outcome: 1, stage: 1, next_followup_date: 1, client_said: 1 } },
     )
     .toArray()) as any[];
@@ -229,7 +231,8 @@ function countsOf(items: Item[]): string {
 
 /**
  * A CS's leaders: their team's leader (the Chief Mentor at its top, as the
- * Teams page has it) and every CS Manager above them on the Up Head chain.
+ * Teams page has it), every CS Manager above them on the Up Head chain, and a
+ * CS Manager over every team.
  */
 export function leadersOf(csId: string, teams: TeamIndex): string[] {
   const out = new Set<string>();
@@ -244,6 +247,10 @@ export function leadersOf(csId: string, teams: TeamIndex): string[] {
     if (up.app_role === "cs_manager") out.add(String(up._id));
     if (up.app_role === "chief_mentor") { out.add(String(up._id)); break; }
     cur = up;
+  }
+  // A CS Manager over every team is every CS's too (lib/scope isAllTeamsCsManager).
+  if (teams.userById.get(csId)?.app_role === "cs") {
+    for (const u of teams.userById.values()) if (isAllTeamsCsManager(u)) out.add(String(u._id));
   }
   out.delete(csId);
   return [...out];
@@ -260,6 +267,7 @@ async function collectAlerts(date: string, only?: { leaderId: string; followupId
     next_followup_date: { $gte: addDays(date, -ALERT_WINDOW_DAYS), $lt: date },
   };
   if (only) filter._id = { $in: only.followupIds.map(toObjectId).filter(Boolean) };
+  filter.student_not_student = { $ne: true };
   const followups = (await col("student_followups")
     .find(filter, { projection: { student_id: 1, target_outcome: 1, stage: 1, next_followup_date: 1, client_said: 1, leader_alert: 1 } })
     .toArray()) as any[];
@@ -411,7 +419,7 @@ function buildEmail(date: string, d: Digest, link: string) {
     section(date, "Overdue", "#be123c", late, true),
     section(date, tomorrow, "#0369a1", next, false),
     button(link, "Open my follow-ups"),
-  ].join("\n"), "Sent by the Delta Commission Portal at 10:00 (UAE) on days you have follow-ups due, today or tomorrow. Logging a call with a new follow-up date takes the student off this list.");
+  ].join("\n"), "Sent by the Delta CS Portal at 10:00 (UAE) on days you have follow-ups due, today or tomorrow. Logging a call with a new follow-up date takes the student off this list.");
 
   const text = [
     `Hi ${firstName(d.mentor_name)},`,
@@ -422,7 +430,7 @@ function buildEmail(date: string, d: Digest, link: string) {
     ...(next.length ? ["", `${tomorrow.toUpperCase()} (${next.length})`, ...next.slice(0, SHOW_MAX).map((i) => line(i, false))] : []),
     ...(link ? ["", `Open your follow-ups: ${link}`] : []),
     "",
-    "— Delta Commission Portal",
+    "— Delta CS Portal",
   ].join("\n");
 
   return { to: d.to, subject: `Follow-ups for ${shortDate(date)}: ${counts}`, html, text };
@@ -437,7 +445,7 @@ function buildAlertEmail(date: string, d: Digest, link: string) {
   const html = page(date, headline, d.mentor_name,
     "These follow-ups in your team passed their due date without a call being logged. You hear about each one once; the CS is reminded every day until it is logged.",
     [...[...byCs].map(([cs, rows]) => section(date, cs, "#be123c", rows, true)), button(link, "Open overdue follow-ups")].join("\n"),
-    "Sent by the Delta Commission Portal at 10:00 (UAE) when follow-ups of the CSs you lead go overdue.");
+    "Sent by the Delta CS Portal at 10:00 (UAE) when follow-ups of the CSs you lead go overdue.");
 
   const text = [
     `Hi ${firstName(d.mentor_name)},`,
@@ -446,7 +454,7 @@ function buildAlertEmail(date: string, d: Digest, link: string) {
     ...[...byCs].flatMap(([cs, rows]) => ["", `${cs.toUpperCase()} (${rows.length})`, ...rows.slice(0, SHOW_MAX).map((i) => line(i, true))]),
     ...(link ? ["", `Open overdue follow-ups: ${link}`] : []),
     "",
-    "— Delta Commission Portal",
+    "— Delta CS Portal",
   ].join("\n");
 
   return { to: d.to, subject: `Overdue follow-ups in your team: ${n}`, html, text };
@@ -667,9 +675,9 @@ export async function sendTestReminder(to: string, by: string) {
   const date = uaeToday();
   const sample: Digest = {
     mentor_id: "test", mentor_name: by, to, items: [
-      { followup_id: "", student_id: "", student_name: "Sample Student", student_code: "DLT-0001", phone: "+971500000000", target_outcome: "DSLP", stage: "Contacted", next_followup_date: date, status: "DUE TODAY", client_said: "Asked to call back after the market opens" },
-      { followup_id: "", student_id: "", student_name: "Another Student", student_code: "DLT-0002", phone: "+919800000000", target_outcome: "Additional Deposit / Top-up", stage: "Qualified", next_followup_date: addDays(date, -3), status: "OVERDUE", client_said: "" },
-      { followup_id: "", student_id: "", student_name: "Third Student", student_code: "DLT-0003", phone: "+971550000000", target_outcome: "DQMP", stage: "Session with CM", next_followup_date: addDays(date, 1), status: "TOMORROW", client_said: "Wants the session after work" },
+      { followup_id: "", student_id: "", student_name: "Sample Student", student_code: "DLT-0001", phone: "+971500000000", target_outcome: "DSLP", stage: "Interested", next_followup_date: date, status: "DUE TODAY", client_said: "Asked to call back after the market opens" },
+      { followup_id: "", student_id: "", student_name: "Another Student", student_code: "DLT-0002", phone: "+919800000000", target_outcome: "Additional Deposit / Top-up", stage: "Ready to Join", next_followup_date: addDays(date, -3), status: "OVERDUE", client_said: "" },
+      { followup_id: "", student_id: "", student_name: "Third Student", student_code: "DLT-0003", phone: "+971550000000", target_outcome: "DQMP", stage: "Mentor Call Requested", next_followup_date: addDays(date, 1), status: "TOMORROW", client_said: "Wants the session after work" },
     ],
   };
   const email = buildEmail(date, sample, config.appBaseUrl ? `${config.appBaseUrl}/StudentFollowups` : "");
