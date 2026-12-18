@@ -1,7 +1,7 @@
 import type { AuthUser } from "../auth/middleware";
 import { json, error } from "../lib/response";
 import {
-  bookMt5Call, callsOfStudent, deskPeople, listMt5Calls, needsMt5, saveMt5Outcome, Mt5CallError, isMt5Desk,
+  bookMt5Call, callsOfStudent, deskPeople, listMt5Calls, needsMt5, saveMt5Outcome, editMt5Outcome, Mt5CallError, isMt5Desk,
 } from "../students/mt5Calls";
 
 /* MT5 calls (2026-12-13; students/mt5Calls.ts): the CS books, the MT5 Desk calls and fills in the account. */
@@ -55,5 +55,14 @@ export async function saveMt5CallOutcome(req: Request, user: AuthUser): Promise<
     return json(await saveMt5Outcome(user, {
       callId: str(b?.callId, 40), outcome: str(b?.outcome, 40), login: str(b?.login, 40), server: str(b?.server, 80), email: str(b?.email, 200), note: str(b?.note, 500),
     }));
+  } catch (err) { return fail(err); }
+}
+
+/** POST /api/functions/editMt5CallOutcome { callId, login?, server?, email?, note? } — correct a collected call. */
+export async function editMt5CallOutcome(req: Request, user: AuthUser): Promise<Response> {
+  const b = await body(req);
+  const opt = (k: string, max: number) => (b && b[k] !== undefined ? str(b[k], max) : undefined);
+  try {
+    return json(await editMt5Outcome(user, { callId: str(b?.callId, 40), login: opt("login", 40), server: opt("server", 80), email: opt("email", 200), note: opt("note", 500) }));
   } catch (err) { return fail(err); }
 }

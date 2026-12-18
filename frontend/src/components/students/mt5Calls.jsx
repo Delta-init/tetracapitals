@@ -116,6 +116,60 @@ export function BookMt5CallDialog({ open, onOpenChange, student, current }) {
   );
 }
 
+/** Correct a collected call's MT5 details (2026-12-18): the CS who booked it is told what changed. */
+export function Mt5EditDialog({ call, onOpenChange }) {
+  const qc = useQueryClient();
+  const [login, setLogin] = useState('');
+  const [server, setServer] = useState('');
+  const [email, setEmail] = useState('');
+  const [note, setNote] = useState('');
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    if (call) { setLogin(call.mt5_login || ''); setServer(call.mt5_server || ''); setEmail(call.mt5_email || ''); setNote(call.outcome_note || ''); setErr(''); }
+  }, [call?.id]);
+  const save = useMutation({
+    mutationFn: () => fn('editMt5CallOutcome', { callId: call.id, login, server, email, note }),
+    onSuccess: (d) => {
+      toast.success(d.changed?.length ? `Updated ${d.changed.join(', ')} — the CS is told` : 'Nothing changed');
+      invalidateMt5(qc); onOpenChange(false);
+    },
+    onError: (e) => setErr(e.message),
+  });
+  const submit = () => {
+    if (!/^\d{4,15}$/.test(login.replace(/\s+/g, ''))) return setErr('The MT5 login is its number: 4 to 15 digits');
+    if (!server.trim()) return setErr('Which MT5 server is it on?');
+    if (email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return setErr("That MT5 email doesn't look right");
+    setErr('');
+    save.mutate();
+  };
+  return (
+    <Dialog open={!!call} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Edit MT5 details: {call?.student_name}</DialogTitle>
+          <DialogDescription>Saved {dubai(call?.done_at)} by {call?.done_by_name}. The CS ({call?.cs_name || 'who booked it'}) is told what you change.</DialogDescription>
+        </DialogHeader>
+        <div className="grid grid-cols-2 gap-3">
+          <label className="space-y-1 text-sm"><span className="font-medium">MT5 login *</span>
+            <Input inputMode="numeric" value={login} onChange={(e) => { setLogin(e.target.value.replace(/[^\d\s]/g, '')); setErr(''); }} /></label>
+          <label className="space-y-1 text-sm"><span className="font-medium">Server *</span>
+            <Input value={server} maxLength={80} onChange={(e) => { setServer(e.target.value); setErr(''); }} /></label>
+          <label className="col-span-2 space-y-1 text-sm"><span className="font-medium">MT5 email</span>
+            <Input type="email" value={email} onChange={(e) => { setEmail(e.target.value); setErr(''); }} /></label>
+          <label className="col-span-2 space-y-1 text-sm"><span className="font-medium">Note</span>
+            <Textarea rows={2} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} /></label>
+        </div>
+        <p className="text-xs text-gray-500">A new MT5 login replaces the old one on the student, and on their funding requests still pending. Never write the MT5 password here.</p>
+        {err && <p className="text-sm text-red-600">{err}</p>}
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button onClick={submit} disabled={save.isPending}>{save.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Save changes</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 /** After the call: got the account (login, server, email) or back to the CS with why. */
 export function Mt5OutcomeDialog({ call, onOpenChange }) {
   const qc = useQueryClient();

@@ -111,6 +111,7 @@ const rowOf = (c: any) => ({
   note: c.note ?? "", booked_by_name: c.booked_by_name ?? "", reason: c.reason ?? null, outcome_note: c.outcome_note ?? "",
   mt5_login: c.mt5_login ?? "", mt5_server: c.mt5_server ?? "", mt5_email: c.mt5_email ?? "", done_at: c.done_at ?? null,
   done_by_name: c.done_by_name ?? "", created_date: c.created_date,
+  edited_at: c.edited_at ?? null, edited_by_name: c.edited_by_name ?? "",
 });
 export type Mt5CallRow = ReturnType<typeof rowOf>;
 
@@ -275,6 +276,71 @@ export async function saveMt5Outcome(
     body: `${SEND_BACK[reason]}${note ? ` · ${note}` : ""} — ${by.name}, MT5 Desk`.slice(0, 300), link: "/Mt5Calls",
   }).catch(() => {});
   return { call: rowOf(r) };
+}
+
+/**
+ * Correct what was entered for a collected call (the user, 2026-12-18): its MT5 login, server, MT5 email or note — by
+ * the desk person it was with (or who did it), or an admin. A new login moves the student's MT5 account kept from this
+ * call to it (never to another student's login) and their funding requests still pending that carry the old one; the
+ * CS who booked it is told what changed, before and after. Each change is kept on the call (`edits`).
+ */
+export async function editMt5Outcome(
+  user: AuthUser,
+  b: { callId: string; login?: string; server?: string; email?: string; note?: string },
+): Promise<{ call: Mt5CallRow; changed: string[] }> {
+  const oid = toObjectId(b.callId);
+  const c: any = oid ? await col(CALLS).findOne({ _id: oid }) : null;
+  if (!c) throw new Mt5CallError("Call not found", 404);
+  const mine = isMt5Desk(user) && (c.desk_id === user.id || c.done_by_id === user.id);
+  if (!(isAdminRole(user.app_role) || mine)) throw new Mt5CallError("Only the MT5 Desk person on this call (or an admin) can change it", 403);
+  if (c.status !== "collected") throw new Mt5CallError("Only a call with the MT5 account in can be changed here", 409);
+
+  const login = b.login === undefined ? c.mt5_login : mt5LoginOf(b.login);
+  if (!MT5_LOGIN.test(login)) throw new Mt5CallError("The MT5 login is its number: 4 to 15 digits");
+  const server = b.server === undefined ? c.mt5_server : String(b.server).trim().slice(0, 80);
+  if (!server) throw new Mt5CallError("Which MT5 server is it on?");
+  const email = b.email === undefined ? (c.mt5_email ?? "") : String(b.email).trim().toLowerCase().slice(0, 200);
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Mt5CallError("That MT5 email doesn't look right");
+  const note = b.note === undefined ? (c.outcome_note ?? "") : String(b.note).trim().slice(0, 500);
+
+  const before = { mt5_login: c.mt5_login ?? "", mt5_server: c.mt5_server ?? "", mt5_email: c.mt5_email ?? "", outcome_note: c.outcome_note ?? "" };
+  const after = { mt5_login: login, mt5_server: server, mt5_email: email, outcome_note: note };
+  const LABEL: Record<string, string> = { mt5_login: "MT5 login", mt5_server: "server", mt5_email: "MT5 email", outcome_note: "note" };
+  const changed = (Object.keys(after) as (keyof typeof after)[]).filter((k) => before[k] !== after[k]);
+  if (!changed.length) return { call: rowOf(c), changed: [] };
+
+  const now = new Date().toISOString();
+  const by = nameOf(user);
+  if (before.mt5_login !== login) {
+    const owner = await col("mt5_accounts").findOne({ mt5_login: login }, { projection: { student_id: 1 } }) as any;
+    if (owner && String(owner.student_id) !== c.student_id) throw new Mt5CallError("That MT5 login is already another student's", 409);
+    if (!owner) {
+      // The account this call kept, now under the right number; none to move (kept elsewhere): the new one is kept.
+      const moved = await col("mt5_accounts").updateOne({ student_id: c.student_id, mt5_login: before.mt5_login },
+        { $set: { mt5_login: login, server, ...(email ? { mt5_email: email } : {}), updated_date: now, corrected_by_name: by } });
+      if (!moved.matchedCount) {
+        const s: any = await col("students").findOne({ _id: toObjectId(c.student_id) as any }, { projection: { full_name: 1, student_code: 1 } });
+        if (s) await keepMt5(s, login, { email: user.email, name: by }, "mt5_desk");
+      }
+    }
+    await col("funding_transactions").updateMany({ student_id: c.student_id, status: "PENDING", mt5_login: before.mt5_login }, { $set: { mt5_login: login, updated_date: now } });
+  } else {
+    await col("mt5_accounts").updateOne({ student_id: c.student_id, mt5_login: login }, { $set: { server, ...(email ? { mt5_email: email } : {}), updated_date: now } });
+  }
+
+  const r = await col(CALLS).findOneAndUpdate({ _id: oid as any, status: "collected" }, {
+    $set: { ...after, updated_date: now, edited_at: now, edited_by_id: user.id, edited_by_name: by },
+    $push: { edits: { at: now, by_id: user.id, by_name: by, before: Object.fromEntries(changed.map((k) => [k, before[k]])), after: Object.fromEntries(changed.map((k) => [k, after[k]])) } },
+  } as any, { returnDocument: "after" });
+  if (!r) throw new Mt5CallError("This call was changed meanwhile — refresh and try again", 409);
+
+  const what = changed.map((k) => `${LABEL[k]} ${before[k] || "—"} → ${after[k] || "—"}`).join(" · ");
+  const tell = [...new Set([c.cs_id, c.booked_by_id].filter((id) => id && id !== user.id))];
+  if (tell.length) await notify(tell, {
+    type: "mt5_call_edited", title: `MT5 details changed: ${c.student_name}`,
+    body: `${what} — ${by}, MT5 Desk`.slice(0, 300), link: `/StudentDetail?id=${c.student_id}`,
+  }).catch(() => {});
+  return { call: rowOf(r), changed: changed.map((k) => LABEL[k]!) };
 }
 
 /** One look: booked calls due a reminder — 15 minutes before and at the time, each once per time. */

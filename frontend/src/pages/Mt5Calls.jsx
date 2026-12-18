@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { CalendarClock, CandlestickChart, Phone, Search } from 'lucide-react';
+import { CalendarClock, CandlestickChart, Phone, Search, Pencil } from 'lucide-react';
 import { base44 } from '@/api/base44Client';
 import PageHeader from '@/components/common/PageHeader';
 import { Button } from '@/components/ui/button';
@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { createPageUrl } from '@/utils';
-import { BookMt5CallDialog, Mt5OutcomeDialog, MT5_DESK_ROLE, SEND_BACK, dubai, mt5Fn } from '@/components/students/mt5Calls';
+import { BookMt5CallDialog, Mt5OutcomeDialog, Mt5EditDialog, MT5_DESK_ROLE, SEND_BACK, dubai, mt5Fn } from '@/components/students/mt5Calls';
 
 /* ────────────────────────────────────────────────────────────────────────────
    MT5 calls (the user, 2026-12-13; backend students/mt5Calls.ts).
@@ -42,6 +42,7 @@ function CallsTable({ desk }) {
   const [tab, setTab] = useState('today');
   const [deskId, setDeskId] = useState('all');
   const [doing, setDoing] = useState(null);
+  const [editing, setEditing] = useState(null);   // a collected call's details being corrected
   const { data, isLoading } = useQuery({
     queryKey: ['mt5-calls', tab, deskId],
     queryFn: () => mt5Fn('listMt5Calls', { tab, deskId: deskId === 'all' ? undefined : deskId }),
@@ -109,9 +110,13 @@ function CallsTable({ desk }) {
                   <td className="px-3 py-2">
                     <Pill s={s} />
                     {c.status === 'collected' && <div className="mt-1 text-xs text-gray-600">MT5 {c.mt5_login} · {c.mt5_server}</div>}
+                    {c.status === 'collected' && c.edited_at && <div className="text-xs text-amber-700">Edited {dubai(c.edited_at)} by {c.edited_by_name}</div>}
                     {c.status === 'sent_back' && <div className="mt-1 text-xs text-gray-600">{SEND_BACK[c.reason]}{c.outcome_note ? ` — ${c.outcome_note}` : ''}</div>}
                   </td>
                   <td className="px-3 py-2 text-right whitespace-nowrap">
+                    {c.status === 'collected' && desk && (
+                      <Button size="sm" variant="outline" onClick={() => setEditing(c)}><Pencil className="mr-1 h-3.5 w-3.5" />Edit</Button>
+                    )}
                     {c.status === 'booked' && desk && (
                       <div className="flex justify-end gap-2">
                         {c.phone && <Button asChild size="sm" variant="outline"><a href={`tel:${c.phone.replace(/[^\d+]/g, '')}`}><Phone className="mr-1 h-3.5 w-3.5" />Call</a></Button>}
@@ -126,6 +131,7 @@ function CallsTable({ desk }) {
         </table>
       </div>
       <Mt5OutcomeDialog call={doing} onOpenChange={(o) => !o && setDoing(null)} />
+      <Mt5EditDialog call={editing} onOpenChange={(o) => !o && setEditing(null)} />
     </div>
   );
 }
