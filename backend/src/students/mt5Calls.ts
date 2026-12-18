@@ -7,6 +7,7 @@ import { getDownlineIds } from "../lib/scope";
 import { csManagerReach } from "../lib/userLocation";
 import { IS_STUDENT } from "./notStudent";
 import { keepMt5, mt5LoginOf, MT5_LOGIN } from "./mt5";
+import { takeNext } from "./intake";
 
 /* ────────────────────────────────────────────────────────────────────────────
    MT5 calls (the user, 2026-12-13): a new student is onboarded with no MT5
@@ -83,6 +84,27 @@ export async function deskPeople(): Promise<{ id: string; name: string }[]> {
   return rows.map((u) => ({ id: String(u._id), name: nameOf(u) })).sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/** The round the MT5 Desk takes calls in (the user, 2026-12-18): the counters record keeping whose turn was last. */
+export const DESK_TURN = "mt5_desk_turn";
+/** Booking with this (or with nobody picked) gives the call to the next person on the MT5 Desk in turn. */
+export const AUTO_DESK = "auto";
+
+/**
+ * Whose turn it is on the MT5 Desk: everyone on it who isn't switched off, in the order their accounts were made, one
+ * call each, then round again — as new students go round the teams (students/intake.ts takeNext). Somebody switched
+ * off is skipped; somebody new joins the round. Null when nobody is on the desk.
+ */
+export async function nextDeskPerson(): Promise<{ _id: unknown; full_name?: string; email?: string } | null> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const rows = (await col("users").find({ app_role: { $in: DESK_ROLES }, status: { $ne: "inactive" } }, { projection: { full_name: 1, email: 1, created_date: 1 } }).toArray()) as any[];
+    if (!rows.length) return null;
+    const inTurn = rows.map((u) => ({ ...u, key: `${u.created_date ?? ""}|${String(u._id)}` })).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    const next = await takeNext(DESK_TURN, inTurn, (u) => ({ last_desk_id: String(u._id), last_desk_name: nameOf(u) }));
+    if (next) return next;
+  }
+  throw new Mt5CallError("The MT5 Desk's turn could not be taken — try again", 503);
+}
+
 const rowOf = (c: any) => ({
   id: String(c._id), student_id: c.student_id, student_name: c.student_name, student_code: c.student_code, phone: c.phone ?? "",
   cs_id: c.cs_id, cs_name: c.cs_name, desk_id: c.desk_id, desk_name: c.desk_name, call_at: c.call_at, status: c.status as Mt5CallStatus,
@@ -149,9 +171,12 @@ export async function bookMt5Call(user: AuthUser, b: { studentId: string; at: st
   if (!Number.isFinite(at)) throw new Mt5CallError("Pick when to call");
   if (at < Date.now() - PAST_GRACE_MS) throw new Mt5CallError("That time has passed — pick a time from now");
   if (at > Date.now() + 90 * 86_400_000) throw new Mt5CallError("Pick a time within the next 90 days");
-  const deskOid = toObjectId(b.deskId);
-  const desk: any = deskOid ? await col("users").findOne({ _id: deskOid, app_role: { $in: DESK_ROLES }, status: { $ne: "inactive" } }, { projection: { full_name: 1, email: 1 } }) : null;
-  if (!desk) throw new Mt5CallError("Pick someone on the MT5 Desk");
+  // Nobody picked, or Auto: the next person on the desk in turn (2026-12-18). Somebody picked: them.
+  const auto = !b.deskId || b.deskId === AUTO_DESK;
+  const deskOid = auto ? null : toObjectId(b.deskId);
+  const desk: any = auto ? await nextDeskPerson()
+    : deskOid ? await col("users").findOne({ _id: deskOid, app_role: { $in: DESK_ROLES }, status: { $ne: "inactive" } }, { projection: { full_name: 1, email: 1 } }) : null;
+  if (!desk) throw new Mt5CallError(auto ? "Nobody is on the MT5 Desk yet" : "Pick someone on the MT5 Desk");
   const csUser: any = csId ? await col("users").findOne({ _id: toObjectId(csId) as any }, { projection: { full_name: 1, email: 1 } }) : null;
 
   const now = new Date().toISOString();

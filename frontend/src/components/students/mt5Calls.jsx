@@ -38,7 +38,10 @@ export const invalidateMt5 = (qc) => {
   qc.invalidateQueries({ queryKey: ['mt5accounts'] });
 };
 
-/** Book (or book again) a student's MT5 call: when (Dubai), with whom on the MT5 Desk, a note. */
+/** Booked with nobody picked: the next person on the MT5 Desk in turn (2026-12-18, backend students/mt5Calls.ts). */
+export const AUTO_DESK = 'auto';
+
+/** Book (or book again) a student's MT5 call: when (Dubai), with whom on the MT5 Desk (Auto, else who is picked), a note. */
 export function BookMt5CallDialog({ open, onOpenChange, student, current }) {
   const qc = useQueryClient();
   const [at, setAt] = useState('');
@@ -52,10 +55,10 @@ export function BookMt5CallDialog({ open, onOpenChange, student, current }) {
     if (!open) return;
     setErr('');
     setNote(current?.status === 'booked' ? current.note ?? '' : '');
-    setDeskId(current?.desk_id ?? '');
+    // Changing a booked call keeps who it is with; a new one (or one sent back) goes to the next in turn.
+    setDeskId(current?.status === 'booked' && current.desk_id ? current.desk_id : AUTO_DESK);
     setAt(current?.status === 'booked' && Date.parse(current.call_at) > Date.now() ? toLocal(current.call_at) : '');
   }, [open]);
-  useEffect(() => { if (open && !deskId && people.length === 1) setDeskId(people[0].id); }, [open, people, deskId]);
 
   const book = useMutation({
     mutationFn: () => fn('bookMt5Call', { studentId: student.id, at: new Date(`${at}:00+04:00`).toISOString(), deskId, note }),
@@ -65,7 +68,7 @@ export function BookMt5CallDialog({ open, onOpenChange, student, current }) {
   const submit = () => {
     if (!at) return setErr('Pick when to call');
     if (Date.parse(`${at}:00+04:00`) < Date.now() - 5 * 60_000) return setErr('That time has passed — pick a time from now');
-    if (!deskId) return setErr('Pick someone on the MT5 Desk');
+    if (!people.length && !deskLoading) return setErr('Nobody is on the MT5 Desk yet');
     setErr('');
     book.mutate();
   };
@@ -88,11 +91,15 @@ export function BookMt5CallDialog({ open, onOpenChange, student, current }) {
             <Input type="datetime-local" value={at} min={dubaiLocalNow()} onChange={(e) => { setAt(e.target.value); setErr(''); }} />
           </label>
           <label className="block space-y-1 text-sm">
-            <span className="font-medium">MT5 Desk person *</span>
+            <span className="font-medium">MT5 Desk person</span>
             <Select value={deskId} onValueChange={(v) => { setDeskId(v); setErr(''); }}>
-              <SelectTrigger><SelectValue placeholder={deskLoading ? 'Loading…' : people.length ? 'Pick who calls' : 'Nobody on the MT5 Desk yet'} /></SelectTrigger>
-              <SelectContent>{people.map((p) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}</SelectContent>
+              <SelectTrigger><SelectValue placeholder={deskLoading ? 'Loading…' : 'Nobody on the MT5 Desk yet'} /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value={AUTO_DESK}>Auto — next in turn</SelectItem>
+                {people.map((p) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}
+              </SelectContent>
             </Select>
+            <span className="block text-xs text-gray-500">Auto shares the calls across the MT5 Desk, one each in turn.</span>
           </label>
           <label className="block space-y-1 text-sm">
             <span className="font-medium">Note for the desk</span>

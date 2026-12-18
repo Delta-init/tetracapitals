@@ -2,9 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { FileText, Loader2, Mic, Paperclip, SendHorizontal, Smile, Trash2, X } from 'lucide-react';
+import { Bookmark, BookmarkPlus, FileText, Loader2, Mic, Paperclip, Pencil, SendHorizontal, Smile, Trash2, X } from 'lucide-react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Input } from '@/components/ui/input';
 import { toast } from 'sonner';
-import { apiUrl } from '@/api/base44Client';
+import { apiUrl, base44 } from '@/api/base44Client';
 
 /* ────────────────────────────────────────────────────────────────────────────
    The pieces both WhatsApp screens share — the WhatsApp page and the student
@@ -198,6 +200,88 @@ function Attachment({ file, onRemove, disabled }) {
   );
 }
 
+const errText = (e) => e?.response?.data?.error?.message || e?.response?.data?.error || e?.message || 'Something went wrong';
+
+/**
+ * Saved messages (2026-12-18): the messages you send often, kept once (backend functions/whatsapp.ts). Pick one and it
+ * goes into the box, to send as it is or change first; what is in the box can be saved; each can be changed or deleted.
+ * Your own list only.
+ */
+function SavedMessages({ text, onPick, disabled }) {
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState(null);   // { id?, title, text } being written
+  const { data, isLoading } = useQuery({
+    queryKey: ['wa-saved-messages'],
+    queryFn: async () => (await base44.functions.invoke('getWhatsAppSavedMessages', {})).data,
+    enabled: open,
+    staleTime: 60_000,
+  });
+  const list = data?.messages ?? [];
+  const save = useMutation({
+    mutationFn: async (m) => (await base44.functions.invoke('saveWhatsAppSavedMessage', m)).data,
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['wa-saved-messages'] }); setEditing(null); toast.success('Message saved'); },
+    onError: (e) => toast.error(errText(e)),
+  });
+  const remove = useMutation({
+    mutationFn: async (id) => (await base44.functions.invoke('deleteWhatsAppSavedMessage', { id })).data,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['wa-saved-messages'] }),
+    onError: (e) => toast.error(errText(e)),
+  });
+  const pick = (m) => { onPick(m.text); setOpen(false); };
+  return (
+    <Popover open={open} onOpenChange={(o) => { setOpen(o); if (!o) setEditing(null); }}>
+      <PopoverTrigger asChild>
+        <Button type="button" variant="ghost" size="icon" className="h-9 w-9 shrink-0" disabled={disabled} aria-label="Saved messages" title="Saved messages">
+          <Bookmark className="h-4 w-4" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent side="top" align="start" className="w-96 p-2">
+        {editing ? (
+          <div className="space-y-2">
+            <p className="px-1 text-xs font-semibold text-slate-600">{editing.id ? 'Change saved message' : 'Save a message'}</p>
+            <Input value={editing.title} maxLength={80} onChange={(e) => setEditing({ ...editing, title: e.target.value })} placeholder="Name (optional) — e.g. MT5 login steps" />
+            <Textarea value={editing.text} maxLength={4000} rows={5} onChange={(e) => setEditing({ ...editing, text: e.target.value })} placeholder="The message" />
+            <div className="flex justify-end gap-2">
+              <Button type="button" size="sm" variant="outline" onClick={() => setEditing(null)} disabled={save.isPending}>Cancel</Button>
+              <Button type="button" size="sm" onClick={() => save.mutate(editing)} disabled={save.isPending || !editing.text.trim()}>
+                {save.isPending && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}Save
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-1">
+            <div className="flex items-center justify-between px-1 pb-1">
+              <p className="text-xs font-semibold text-slate-600">Saved messages</p>
+              <Button type="button" size="sm" variant="ghost" className="h-7 gap-1 px-2 text-xs" onClick={() => setEditing({ title: '', text: text.trim() })}>
+                <BookmarkPlus className="h-3.5 w-3.5" />{text.trim() ? 'Save what is written' : 'New'}
+              </Button>
+            </div>
+            <div className="max-h-72 space-y-1 overflow-y-auto">
+              {isLoading ? <p className="flex items-center gap-2 px-1 py-2 text-xs text-slate-500"><Loader2 className="h-3.5 w-3.5 animate-spin" />Loading…</p>
+                : !list.length ? <p className="px-1 py-2 text-xs text-slate-500">Nothing saved yet — write a message and save it here to send it again later.</p>
+                : list.map((m) => (
+                  <div key={m.id} className="group flex items-start gap-1 rounded-md border bg-white p-2 hover:border-emerald-300 hover:bg-emerald-50/40">
+                    <button type="button" className="min-w-0 flex-1 text-left" onClick={() => pick(m)} title="Put it in the message box">
+                      <p className="truncate text-sm font-medium text-slate-800">{m.title}</p>
+                      <p className="line-clamp-2 whitespace-pre-line text-xs text-slate-500">{m.text}</p>
+                    </button>
+                    <Button type="button" variant="ghost" size="icon" className="h-7 w-7 shrink-0 text-slate-400 hover:text-slate-700" onClick={() => setEditing({ id: m.id, title: m.title, text: m.text })} aria-label="Change">
+                      <Pencil className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button type="button" variant="ghost" size="icon" className="h-7 w-7 shrink-0 text-slate-400 hover:text-rose-600" onClick={() => remove.mutate(m.id)} disabled={remove.isPending} aria-label="Delete">
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                ))}
+            </div>
+          </div>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 /**
  * Write a message, attach a file, or record a voice note. A file — picked with the clip, pasted (a screenshot) or
  * dropped on the box — waits above the box to be checked, with what is written as its caption, until Send (up to
@@ -317,6 +401,7 @@ export function Composer({ onSendText, onSendFile, disabled, placeholder = 'Writ
       <Button type="button" variant="ghost" size="icon" className="h-9 w-9 shrink-0" disabled={disabled || busy} onClick={() => fileRef.current?.click()} aria-label="Attach a file">
         <Paperclip className="h-4 w-4" />
       </Button>
+      <SavedMessages text={text} disabled={disabled || busy} onPick={(t) => { setText(t); requestAnimationFrame(() => textRef.current?.focus()); }} />
       <Textarea ref={textRef} value={text} onChange={(e) => setText(e.target.value)} rows={1} disabled={disabled || busy} placeholder={file ? 'Add a caption (optional)' : placeholder}
         onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }}
         onPaste={paste}

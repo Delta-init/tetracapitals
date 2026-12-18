@@ -90,6 +90,7 @@ import { listStudentLogs, listStudentLogHistory, listTransactions } from "./page
 import {
   getWhatsAppStatus, connectWhatsApp, disconnectWhatsApp, getWhatsAppChats, getWhatsAppMessages, markWhatsAppRead,
   sendWhatsApp, sendWhatsAppFile, linkWhatsAppChat, getStudentWhatsApp, getWhatsAppUnread,
+  getWhatsAppSavedMessages, saveWhatsAppSavedMessage, deleteWhatsAppSavedMessage,
 } from "./whatsapp";
 import { listPrograms, searchProgramStudents, createProgram, changeProgramStudents, rescheduleProgram, stopProgram, resendProgramNotice, setProgramResponse, getProgramAudiences, addProgramGuestToLms } from "./programs";
 import { getMeetingStatusChecks, answerMeetingStatus } from "./meetingStatus";
@@ -356,6 +357,9 @@ const AUTHED: Record<string, AuthedHandler> = {
   markWhatsAppRead,
   sendWhatsApp,
   sendWhatsAppFile,
+  getWhatsAppSavedMessages,
+  saveWhatsAppSavedMessage,
+  deleteWhatsAppSavedMessage,
   linkWhatsAppChat,
   getStudentWhatsApp,
   getWhatsAppUnread,
@@ -398,13 +402,21 @@ const AUTHED_NOBODY: Record<string, () => Promise<Response>> = {
   checkTicketEscalation,
 };
 
+/** What the MT5 Desk may call besides the Sales role's reads: how its calls went, and its own WhatsApp. */
+const MT5_DESK_MAY_CALL = new Set([
+  "saveMt5CallOutcome",
+  "connectWhatsApp", "disconnectWhatsApp", "markWhatsAppRead", "sendWhatsApp", "sendWhatsAppFile",
+  "saveWhatsAppSavedMessage", "deleteWhatsAppSavedMessage",
+]);
+
 export async function invokeFunction(req: Request, name: string): Promise<Response> {
   if (AUTHED[name]) {
     const user = await getAuthUser(req);
     if (!user) return unauthorized();
     // The Sales role reads (students/closedBy.ts) — whatever a function would otherwise let anyone signed in do.
     // The MT5 Desk (students/mt5Calls.ts) is locked down the same way, and may besides say how its calls went.
-    if (!salesMayCall(name) && !(name === "saveMt5CallOutcome" && isMt5Desk(user)) && (await seesClosedOnly(user))) return forbidden(SALES_READ_ONLY);
+    // Its own WhatsApp too (2026-12-18): link it, send from it, mark chats read, keep saved messages.
+    if (!salesMayCall(name) && !(isMt5Desk(user) && MT5_DESK_MAY_CALL.has(name)) && (await seesClosedOnly(user))) return forbidden(SALES_READ_ONLY);
     return AUTHED[name](req, user);
   }
   if (AUTHED_NOBODY[name]) {

@@ -57,3 +57,11 @@ export function isMentorRole(role: string): boolean {
 /** A CS — or a CS Manager, who can do everything a CS can (the user, 2026-10-16): link and message from their own
  *  WhatsApp, send the onboarding and support messages, ask for payment links, and get a CS's alerts for their students. */
 export const isCsLike = (role: unknown): boolean => role === "cs" || role === "cs_manager";
+
+/**
+ * Who links their own WhatsApp and sends from it (the user, 2026-12-18): a CS and a CS Manager, and now the MT5 Desk
+ * and a broker admin (Broker Admin + MT5 Desk signs in as a broker admin, so it is in too). Stored roles, for finding
+ * these people in the users collection.
+ */
+export const WHATSAPP_ROLES = ["cs", "cs_manager", "mt5_desk", "broker_admin", BROKER_MT5_DESK];
+export const canUseWhatsApp = (role: unknown): boolean => WHATSAPP_ROLES.includes(String(role ?? ""));

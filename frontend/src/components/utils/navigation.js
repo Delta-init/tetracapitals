@@ -247,8 +247,9 @@ export const ROLE_ONLY_PAGES = {
   junior_mentor: MENTOR_PAGES,
   subjunior_mentor: MENTOR_PAGES,
   // The MT5 Desk (2026-12-13): its call list and nothing else.
-  mt5_desk: ['Mt5Calls'],
-  broker_admin: ['BonusApprovals', 'Tickets', 'DepositReport', 'WithdrawalReport', 'FundingRequestReport', 'BonusReport', 'Reports', 'CommissionReports', 'StudentDetail', 'ReportTransactionDetails', 'Reminders', 'MyWallet'],
+  // and its own WhatsApp (2026-12-18).
+  mt5_desk: ['Mt5Calls', 'WhatsApp'],
+  broker_admin: ['BonusApprovals', 'Tickets', 'DepositReport', 'WithdrawalReport', 'FundingRequestReport', 'BonusReport', 'Reports', 'CommissionReports', 'StudentDetail', 'ReportTransactionDetails', 'Reminders', 'MyWallet', 'WhatsApp'],
 };
 // Broker Admin + MT5 Desk (2026-12-16): a broker admin's pages and the MT5 Desk's.
 ROLE_ONLY_PAGES.broker_mt5_desk = [...ROLE_ONLY_PAGES.broker_admin, ...ROLE_ONLY_PAGES.mt5_desk];

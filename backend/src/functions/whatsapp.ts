@@ -7,7 +7,7 @@ import { getDownlineIds } from "../lib/scope";
 import type { AuthUser } from "../auth/middleware";
 import { loadTeams } from "../students/teams";
 import { visibleMentorIds, isStudentOf } from "../students/followups";
-import { isCsLike } from "../lib/roles";
+import { canUseWhatsApp, WHATSAPP_ROLES } from "../lib/roles";
 import { TEAM_WIDE_MENTORS } from "../lib/scope";
 import {
   status, connect, disconnect, sendText, sendFile, studentsByKey, forgetStudents, phoneKeys, intlNumbers, mediaPath, WhatsAppError,
@@ -24,8 +24,8 @@ import {
 
 const str = (v: unknown, max = 200) => String(v ?? "").trim().slice(0, max);
 const who = (u: AuthUser) => u.full_name || u.email || "somebody";
-// A CS — and a CS Manager, from their own number too (2026-10-16).
-const canLink = (u: AuthUser) => isCsLike(u.app_role);
+// A CS — and a CS Manager, from their own number too (2026-10-16); the MT5 Desk and a broker admin (2026-12-18).
+const canLink = (u: AuthUser) => canUseWhatsApp(u.app_role);
 
 /** Whose WhatsApp `user` may read — null: everyone's. */
 async function readable(user: AuthUser): Promise<Set<string> | null> {
@@ -107,7 +107,7 @@ export async function getWhatsAppStatus(_req: Request, user: AuthUser): Promise<
   const owners = await readable(user);
   let list: any[] = [];
   if (!owners || owners.size > 1) {
-    const filter: Record<string, any> = { app_role: { $in: ["cs", "cs_manager"] }, status: { $ne: "inactive" } };
+    const filter: Record<string, any> = { app_role: { $in: WHATSAPP_ROLES }, status: { $ne: "inactive" } };
     if (owners) filter._id = { $in: [...owners].map(toObjectId).filter(Boolean) };
     const teams = await loadTeams();
     const counts = new Map((await col("whatsapp_messages").aggregate([{ $group: { _id: "$owner_id", n: { $sum: 1 } } }]).toArray()).map((r: any) => [String(r._id), r.n]));
@@ -120,7 +120,7 @@ export async function getWhatsAppStatus(_req: Request, user: AuthUser): Promise<
 
 /** POST /api/functions/connectWhatsApp — a CS starts linking their WhatsApp; the QR follows in getWhatsAppStatus. */
 export async function connectWhatsApp(_req: Request, user: AuthUser): Promise<Response> {
-  if (!canLink(user)) return forbidden("Each CS links their own WhatsApp");
+  if (!canLink(user)) return forbidden("Only a CS, a CS Manager, the MT5 Desk or a broker admin links their own WhatsApp");
   try { await connect(user.id); } catch (err) { return fail(err); }
   return json(status(user.id));
 }
@@ -232,7 +232,7 @@ export async function sendWhatsApp(req: Request, user: AuthUser): Promise<Respon
   const body: any = await req.json().catch(() => ({}));
   const chat = str(body?.chat, 120), text = String(body?.text ?? "").trim().slice(0, 4000);
   if (!chat || !text) return error("chat and text are required", 400);
-  if (!canLink(user)) return forbidden("Messages go from a CS's own WhatsApp");
+  if (!canLink(user)) return forbidden("Messages go from your own linked WhatsApp — a CS, a CS Manager, the MT5 Desk or a broker admin");
   try {
     const saved = await sendText({ id: user.id, name: who(user) }, chat, text);
     return json({ ok: true, chat: saved?.chat ?? chat });
@@ -244,7 +244,7 @@ export async function sendWhatsApp(req: Request, user: AuthUser): Promise<Respon
  * up to 25 MB; voice=1: a recording from the portal, sent as a voice note.
  */
 export async function sendWhatsAppFile(req: Request, user: AuthUser): Promise<Response> {
-  if (!canLink(user)) return forbidden("Messages go from a CS's own WhatsApp");
+  if (!canLink(user)) return forbidden("Messages go from your own linked WhatsApp — a CS, a CS Manager, the MT5 Desk or a broker admin");
   const form = await req.formData().catch(() => null);
   const file = form?.get("file");
   const chat = str(form?.get("chat"), 120), caption = String(form?.get("caption") ?? "").trim().slice(0, 1000);
@@ -317,4 +317,52 @@ export async function getStudentWhatsApp(req: Request, user: AuthUser): Promise<
     me: user.id,
     threads: [...threads.values()].sort((a, b) => (a.owner_id === user.id ? -1 : 0) - (b.owner_id === user.id ? -1 : 0)),
   });
+}
+
+/* ── Saved messages (the user, 2026-12-18) ─────────────────────────────────
+   Each person who sends WhatsApp from their own number keeps messages they send often — written once, picked in
+   the message box, then sent (or changed first) as any message. Their own list only: nobody else reads or changes it.
+──────────────────────────────────────────────────────────────────────────── */
+
+const SAVED = "whatsapp_saved_messages";
+const MAX_SAVED = 100;
+const savedRow = (d: any) => ({ id: String(d._id), title: String(d.title ?? ""), text: String(d.text ?? ""), updated_date: d.updated_date ?? d.created_date ?? null });
+
+/** POST /api/functions/getWhatsAppSavedMessages — your saved messages, by title. */
+export async function getWhatsAppSavedMessages(_req: Request, user: AuthUser): Promise<Response> {
+  if (!canLink(user)) return json({ messages: [] });
+  const docs = (await col(SAVED).find({ owner_id: user.id }).sort({ title: 1 }).limit(MAX_SAVED).toArray()) as any[];
+  return json({ messages: docs.map(savedRow) });
+}
+
+/** POST /api/functions/saveWhatsAppSavedMessage { id?, title?, text } — add one, or change one of yours (with id). */
+export async function saveWhatsAppSavedMessage(req: Request, user: AuthUser): Promise<Response> {
+  if (!canLink(user)) return forbidden("Saved messages are for those who send WhatsApp from their own number");
+  const body: any = await req.json().catch(() => ({}));
+  const text = String(body?.text ?? "").trim().slice(0, 4000);
+  if (!text) return error("Write the message to save", 400);
+  // No title given: the message's first words.
+  const title = (str(body?.title, 80) || text.replace(/\s+/g, " ").slice(0, 40)).trim();
+  const now = new Date().toISOString();
+  if (body?.id) {
+    const oid = toObjectId(str(body.id, 40));
+    if (!oid) return error("Invalid id", 400);
+    const r = await col(SAVED).findOneAndUpdate({ _id: oid, owner_id: user.id } as any, { $set: { title, text, updated_date: now } }, { returnDocument: "after" });
+    if (!r) return notFound("Saved message not found");
+    return json({ message: savedRow(r) });
+  }
+  if ((await col(SAVED).countDocuments({ owner_id: user.id })) >= MAX_SAVED) return error(`You can keep up to ${MAX_SAVED} saved messages — delete one first`, 400);
+  const doc = { owner_id: user.id, title, text, created_date: now, updated_date: now };
+  const r = await col(SAVED).insertOne(doc as any);
+  return json({ message: savedRow({ ...doc, _id: r.insertedId }) });
+}
+
+/** POST /api/functions/deleteWhatsAppSavedMessage { id } — one of yours. */
+export async function deleteWhatsAppSavedMessage(req: Request, user: AuthUser): Promise<Response> {
+  const body: any = await req.json().catch(() => ({}));
+  const oid = toObjectId(str(body?.id, 40));
+  if (!oid) return error("Invalid id", 400);
+  const r = await col(SAVED).deleteOne({ _id: oid, owner_id: user.id } as any);
+  if (!r.deletedCount) return notFound("Saved message not found");
+  return json({ ok: true });
 }
