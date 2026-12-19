@@ -5,7 +5,7 @@ import type { AuthUser } from "../auth/middleware";
 import { visibleMentorIds, isStudentOf } from "../students/followups";
 import { recordHistory } from "../students/history";
 import { LANGUAGES, languageOf } from "../students/language";
-import { mt5EmailOf, MT5_EMAIL_INVALID } from "../finance/funding";
+import { mt5EmailOf, MT5_EMAIL_INVALID, carryMt5EmailToOpenRequests } from "../finance/funding";
 
 /** The details a student's people may change, and what the history calls them. `email` is their LMS email, the
  *  primary one; `mt5_email` the one their MT5 account is under, for funding requests only (2026-11-10). */
@@ -62,6 +62,8 @@ export async function updateStudentDetails(req: Request, user: AuthUser): Promis
   const now = new Date().toISOString();
   const who = user.full_name || user.email || "somebody";
   await col("students").updateOne({ _id: oid }, { $set: { ...data, updated_date: now } });
+  // Their MT5 email (or the LMS email it falls back to) changed: their open requests go on the new one (2026-12-19).
+  await carryMt5EmailToOpenRequests(String(oid), s, { ...s, ...data });
   await recordHistory([{
     student_id: String(oid), at: now, type: "details_changed",
     text: `Details changed — ${Object.entries(data).map(([f, v]) => `${FIELDS[f]}: ${String(s[f] ?? "").trim() || "none"} → ${v || "none"}`).join("; ")}`,

@@ -144,11 +144,13 @@ function CorrectDialog({ tx, email, onClose }) {
   const asks = tx.returned?.fields || [];
   const typed = typedOf(tx);
   const several = Array.isArray(tx.payments) && tx.payments.length > 1;
-  const start = { email: email || tx.returned?.email || '', mt5: tx.mt5_login || '', amount: typed.amount ? String(typed.amount) : '' };
+  const start = { email: email || tx.returned?.email || '', mt5Email: tx.mt5_email || '', mt5: tx.mt5_login || '', amount: typed.amount ? String(typed.amount) : '' };
   const [form, setForm] = useState({ ...start, note: '' });
   const [receipt, setReceipt] = useState(null);
   const [uploading, setUploading] = useState(false);
   const emailChanged = form.email.trim().toLowerCase() !== start.email.trim().toLowerCase() && form.email.trim() !== '';
+  // The MT5 email the request goes on (2026-12-19) — saved as the student's MT5 email too, never as their LMS email.
+  const mt5EmailChanged = form.mt5Email.trim() !== '' && form.mt5Email.trim().toLowerCase() !== start.mt5Email.trim().toLowerCase();
   const mt5Changed = form.mt5.trim() !== String(start.mt5).trim() && form.mt5.trim() !== '';
   const amountNum = Number(String(form.amount).replace(/,/g, ''));
   const amountChanged = form.amount.trim() !== '' && Math.round(amountNum * 100) !== Math.round(typed.amount * 100);
@@ -157,7 +159,7 @@ function CorrectDialog({ tx, email, onClose }) {
   const toFinance = financeApprovedBonus(tx) && (amountChanged || !!receipt);
   // An email in the note that isn't in the email box: likely meant for it.
   const noteEmail = (form.note.match(/[^\s,;<>()"“”]+@[^\s,;<>()"“”]+\.[a-z]{2,}/i) || [])[0];
-  const missedEmail = noteEmail && noteEmail.toLowerCase() !== form.email.trim().toLowerCase() ? noteEmail : null;
+  const missedEmail = noteEmail && ![form.email, form.mt5Email].map(v => v.trim().toLowerCase()).includes(noteEmail.toLowerCase()) ? noteEmail : null;
   const upload = async (file) => {
     if (!file) return;
     setUploading(true);
@@ -175,6 +177,7 @@ function CorrectDialog({ tx, email, onClose }) {
       id: tx.id, note: form.note,
       ...(emailChanged ? { email: form.email } : {}),
       ...(mt5Changed ? { mt5Login: form.mt5 } : {}),
+      ...(mt5EmailChanged ? { mt5Email: form.mt5Email } : {}),
       ...(amountChanged ? { amount: amountNum } : {}),
       ...(receipt ? { receiptUrl: receipt.url, receiptName: receipt.name } : {}),
     })).data,
@@ -194,7 +197,11 @@ function CorrectDialog({ tx, email, onClose }) {
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3 text-sm">
-          <label className="block">Student's email{asks.includes('email') && <span className="ml-1 text-xs font-medium text-rose-600">sent back</span>}
+          <label className="block">MT5 email{asks.includes('email') && <span className="ml-1 text-xs font-medium text-rose-600">sent back</span>}
+            <Input type="email" value={form.mt5Email} onChange={(e) => setForm({ ...form, mt5Email: e.target.value })} placeholder={form.email || 'The email the MT5 account is under'} className={`mt-1 ${asks.includes('email') ? 'border-rose-300' : ''}`} />
+            <span className="text-xs text-slate-500">{mt5EmailChanged ? 'Goes on this request and saved as the student\'s MT5 email — their other open requests too.' : 'The email their MT5 account is registered under.'}</span>
+          </label>
+          <label className="block">Student's LMS email{asks.includes('email') && <span className="ml-1 text-xs font-medium text-rose-600">sent back</span>}
             <Input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className={`mt-1 ${asks.includes('email') ? 'border-rose-300' : ''}`} />
             <span className="text-xs text-slate-500">{emailChanged ? 'Will be saved on the student — as Edit details saves it.' : 'Change it here if it is wrong — not in the note.'}</span>
           </label>
@@ -238,7 +245,7 @@ function CorrectDialog({ tx, email, onClose }) {
           {missedEmail && (
             <p className="rounded-md bg-amber-50 px-2.5 py-1.5 text-xs text-amber-800">
               The note has {missedEmail} — a note isn't saved on the student.{' '}
-              <button type="button" className="font-semibold underline" onClick={() => setForm({ ...form, email: missedEmail })}>Use it as the email</button>
+              <button type="button" className="font-semibold underline" onClick={() => setForm({ ...form, mt5Email: missedEmail })}>Use it as the MT5 email</button>{' '}·{' '}<button type="button" className="font-semibold underline" onClick={() => setForm({ ...form, email: missedEmail })}>as the LMS email</button>
             </p>
           )}
         </div>

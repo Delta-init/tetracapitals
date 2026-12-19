@@ -294,6 +294,22 @@ export function mt5EmailOf(raw: unknown): string | null {
 export const fundingEmailOf = (student: any): string => mt5EmailOf(student?.mt5_email) || mt5EmailOf(student?.email) || "";
 
 /**
+ * A student's MT5 email changed (the user, 2026-12-19): their open requests — pending, sent back included — that were
+ * raised with the email they had go on the new one, so MT5 Approvals and the broker admin see it. A request decided
+ * (approved, rejected) keeps the one it was decided with. `before` / `after`: the student as they were and are now
+ * (their MT5 email, else their LMS email, is the email a request is raised with). → how many requests moved.
+ */
+export async function carryMt5EmailToOpenRequests(studentId: string, before: any, after: any): Promise<number> {
+  const was = fundingEmailOf(before), now = fundingEmailOf(after);
+  if (!studentId || !was || !now || was === now) return 0;
+  const res = await col("funding_transactions").updateMany(
+    { student_id: studentId, status: "PENDING", mt5_email: was },
+    { $set: { mt5_email: now, updated_date: new Date().toISOString() } },
+  );
+  return res.modifiedCount;
+}
+
+/**
  * A student saved through the entity API (the full Edit Student form, a new student): their MT5 email tidied, or
  * refused when it isn't one address. Not sent: left as it is. → the refusal's words, or null.
  */

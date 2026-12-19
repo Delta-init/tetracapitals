@@ -9,7 +9,7 @@ import { buildScopeFilter, applyScope, docMatchesScope } from "../lib/scope";
 import { stampNewStudents, recordCreated, prepareStudentUpdate, recordHistory, type HistoryEntry } from "../students/history";
 import { notifyStudentsGiven } from "../lib/notify";
 import type { TeamIndex } from "../students/teams";
-import { stampFundingForFinance, kickFinanceFunding, financeLock, withFinance, WITH_FINANCE_MESSAGE, decisionRefusal, bonusMissing, depositReceiptMissing, meetingMentorMissing, dropServerFields, claimResubmit, releaseResubmit, bonusEdit, stampRequestMt5Email, keepRequestMt5Email, tidyStudentMt5Email, mt5EmailOf, MT5_EMAIL_INVALID } from "../finance/funding";
+import { stampFundingForFinance, kickFinanceFunding, financeLock, withFinance, WITH_FINANCE_MESSAGE, decisionRefusal, bonusMissing, depositReceiptMissing, meetingMentorMissing, dropServerFields, claimResubmit, releaseResubmit, bonusEdit, stampRequestMt5Email, keepRequestMt5Email, tidyStudentMt5Email, mt5EmailOf, MT5_EMAIL_INVALID, carryMt5EmailToOpenRequests } from "../finance/funding";
 import { seesClosedOnly, SALES_READ_ONLY } from "../students/closedBy";
 import { keepRequestMt5 } from "../students/mt5";
 import { refreshStudentCsNames } from "../students/csNames";
@@ -334,9 +334,11 @@ export async function updateEntity(req: Request, entityName: string, id: string)
   }
   // A student's history: whatever screen changed them, the change is recorded here.
   let history: HistoryEntry[] = [];
+  let studentBefore: any = null;
   if (entityName === "Student") {
     const existing = await col(ctx.cfg.collection).findOne({ _id: oid });
     if (!existing) return notFound();
+    studentBefore = existing;
     const badMt5Email = tidyStudentMt5Email(data);
     if (badMt5Email) return error(badMt5Email, 400);
     history = await prepareStudentUpdate(existing, data, ctx.user);
@@ -381,6 +383,8 @@ export async function updateEntity(req: Request, entityName: string, id: string)
   const doc = await col(ctx.cfg.collection).findOne({ _id: oid });
   if (!doc) return notFound();
   await recordHistory(history);
+  // Their MT5 email changed: their open requests go on the new one (finance/funding.ts, 2026-12-19).
+  if (studentBefore) await carryMt5EmailToOpenRequests(String(oid), studentBefore, doc);
   // Finance approved it and it is rejected or cancelled here now: finance takes the payment back off (finance/withdrawals.ts).
   if (fundingBefore) await (await import("../finance/withdrawals")).afterFundingChange(fundingBefore, doc, ctx.user.full_name || ctx.user.email || "");
   // Approved: its commission, here on the server whichever page or tool approved it (the user, 2026-10-13 — approvals

@@ -3,7 +3,7 @@ import { col } from "../db";
 import { json, error, forbidden, notFound } from "../lib/response";
 import type { AuthUser } from "../auth/middleware";
 import {
-  BONUS_APPROVERS, BONUS_APPROVER_ROLES, FinancePermanentError, awaitingBroker, financeFundingConfigured, recheckAtFinance, recheckUpdate, usdPerInrOf, withFinance,
+  BONUS_APPROVERS, BONUS_APPROVER_ROLES, carryMt5EmailToOpenRequests, fundingEmailOf, mt5EmailOf, MT5_EMAIL_INVALID, FinancePermanentError, awaitingBroker, financeFundingConfigured, recheckAtFinance, recheckUpdate, usdPerInrOf, withFinance,
   type RecheckAsk,
 } from "../finance/funding";
 import { canWorkOn } from "../students/followups";
@@ -217,6 +217,15 @@ export async function correctFundingRequest(req: Request, user: AuthUser): Promi
     );
     if (taken) return error(`${taken.student_code} ${taken.full_name} already has this email`, 409);
   }
+  // The MT5 email the request goes on (2026-12-19) — the student's MT5 email too; not their LMS email above.
+  let mt5Email: string | null = null;
+  if (typeof body?.mt5Email === "string" && body.mt5Email.trim()) {
+    const m = mt5EmailOf(body.mt5Email);
+    if (m === null) return error(MT5_EMAIL_INVALID, 400);
+    mt5Email = m;
+  }
+  const requestEmailNow = mt5EmailOf(tx.mt5_email) || fundingEmailOf(student);
+  const mt5EmailChanges = mt5Email !== null && mt5Email !== requestEmailNow;
   const login = typeof body?.mt5Login === "string" ? mt5LoginOf(body.mt5Login) : null;
   const loginChanges = login !== null && login !== String(tx.mt5_login ?? "");
   if (loginChanges) {
@@ -260,7 +269,7 @@ export async function correctFundingRequest(req: Request, user: AuthUser): Promi
     changed.push("receipt replaced");
   }
   const note = String(body?.note ?? "").trim().slice(0, 500);
-  if (!changed.length && !emailChanges && !loginChanges && !note) return error("Correct what was sent back, or say in the note why it is right", 400);
+  if (!changed.length && !emailChanges && !loginChanges && !mt5EmailChanges && !note) return error("Correct what was sent back, or say in the note why it is right", 400);
   // The money changed on a bonus finance approved: through finance again (2026-11-19).
   const moneyChanged = !!amountNow || !!receiptSet.screenshot_url;
   const viaFinance = moneyChanged && financeApproved(tx);
@@ -271,6 +280,21 @@ export async function correctFundingRequest(req: Request, user: AuthUser): Promi
     await recordHistory([{ student_id: String(student._id), at: now, type: "details_changed", by_id: user.id, by_name: who(user),
       text: `Details changed — Email: ${String(student.email ?? "").trim() || "none"} → ${email} (sent back on a ${tx.type} request)`, from: { email: student.email ?? "" }, to: { email } } as any]);
     changed.unshift(`email → ${email}`);
+  }
+  if (mt5EmailChanges) {
+    if (student && mt5Email !== mt5EmailOf(student.mt5_email)) {
+      await col("students").updateOne({ _id: student._id }, { $set: { mt5_email: mt5Email, updated_date: now } });
+      await recordHistory([{ student_id: String(student._id), at: now, type: "details_changed", by_id: user.id, by_name: who(user),
+        text: `Details changed — MT5 email: ${String(student.mt5_email ?? "").trim() || "none"} → ${mt5Email} (sent back on a ${tx.type} request)`,
+        from: { mt5_email: student.mt5_email ?? "" }, to: { mt5_email: mt5Email } } as any]);
+    }
+    changed.push(`MT5 email ${requestEmailNow || "—"} → ${mt5Email}`);
+  }
+  // Their other open requests go on the email they now have (finance/funding.ts).
+  if (student && (emailChanges || mt5EmailChanges)) {
+    await carryMt5EmailToOpenRequests(String(student._id), student, {
+      ...student, ...(emailChanges ? { email } : {}), ...(mt5EmailChanges ? { mt5_email: mt5Email } : {}),
+    });
   }
   if (loginChanges) {
     if (student) await keepMt5(student, login!, { email: user.email, name: who(user) }, "correction");
@@ -304,7 +328,7 @@ export async function correctFundingRequest(req: Request, user: AuthUser): Promi
   }
 
   const corrected = { at: now, by_id: user.id, by_name: who(user), changed, note, ...(viaFinance ? { to_finance: true } : {}) };
-  const set = { corrected, updated_date: now, ...(loginChanges ? { mt5_login: login } : {}), ...amountSet, ...receiptSet };
+  const set = { corrected, updated_date: now, ...(loginChanges ? { mt5_login: login } : {}), ...(mt5EmailChanges ? { mt5_email: mt5Email } : {}), ...amountSet, ...receiptSet };
   const res = await col("funding_transactions").updateOne({ _id: tx._id, status: "PENDING", "returned.at": tx.returned.at }, {
     $set: financeUpdate ? { ...set, ...financeUpdate.$set } : set,
     $unset: { returned: "", ...(financeUpdate?.$unset ?? {}) },
