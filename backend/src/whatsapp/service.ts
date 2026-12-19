@@ -5,8 +5,8 @@ import { randomUUID } from "node:crypto";
 import pino from "pino";
 import qrcode from "qrcode";
 import makeWASocket, {
-  DisconnectReason, downloadMediaMessage, fetchLatestBaileysVersion, isLidUser, isPnUser, normalizeMessageContent,
-  useMultiFileAuthState, type proto, type WAMessage, type WASocket,
+  DisconnectReason, downloadMediaMessage, fetchLatestBaileysVersion, isLidUser, isPnUser, makeCacheableSignalKeyStore,
+  normalizeMessageContent, useMultiFileAuthState, type CacheStore, type proto, type WAMessage, type WASocket,
 } from "@whiskeysockets/baileys";
 import type { Boom } from "@hapi/boom";
 import { config } from "../config";
@@ -52,6 +52,32 @@ export class WhatsAppError extends Error {
 const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
 const logger = pino({ level: "silent" });
 const sessions = new Map<string, Session>();
+
+/** How often Baileys has asked a contact to resend a message it could not decrypt — shared by every
+    session and kept across reconnects, so retries go on after a reconnect instead of starting over or looping. */
+const retryCounts = new Map<string, { v: unknown; until: number }>();
+const msgRetryCounterCache: CacheStore = {
+  get: <T>(key: string) => {
+    const e = retryCounts.get(key);
+    if (!e) return undefined;
+    if (e.until < Date.now()) { retryCounts.delete(key); return undefined; }
+    return e.v as T;
+  },
+  set: <T>(key: string, v: T) => {
+    if (retryCounts.size > 5_000) retryCounts.clear();
+    retryCounts.set(key, { v, until: Date.now() + 60 * 60 * 1000 });
+  },
+  del: (key: string) => { retryCounts.delete(key); },
+  flushAll: () => { retryCounts.clear(); },
+};
+
+/** A message we sent, for a contact whose phone could not decrypt it and asks for it again.
+    Only text can be sent again (photos and files are kept as files, not as the message itself). */
+async function sentMessage(ownerId: string, id: string | null | undefined): Promise<proto.IMessage | undefined> {
+  if (!id) return undefined;
+  const m: any = await col("whatsapp_messages").findOne({ owner_id: ownerId, message_id: id }, { projection: { body: 1 } }).catch(() => null);
+  return m?.body ? { conversation: String(m.body) } : undefined;
+}
 
 const session = (userId: string): Session => {
   let s = sessions.get(userId);
@@ -242,8 +268,11 @@ export async function connect(userId: string): Promise<void> {
   const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: undefined as any }));
   const sock = makeWASocket({
     ...(version ? { version } : {}),
-    auth: state,
+    // Keys held in memory too, so a burst of messages does not write (and half-write) the key files at once.
+    auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, logger) },
     logger,
+    msgRetryCounterCache,
+    getMessage: (key) => sentMessage(userId, key.id),
     browser: ["CS Portal", "Chrome", "1.0.0"],
     markOnlineOnConnect: false,   // the phone keeps its notifications
     syncFullHistory: false,
