@@ -110,6 +110,7 @@ const raise = (token: string, cs: any, s: any, over: Record<string, unknown> = {
   },
   primary_mentor_id: String(cs._id), primary_mentor_name: cs.full_name, requested_by_id: String(cs._id), requested_by_name: cs.full_name,
   requested_at: new Date().toISOString(), initiating_mentor_id: String(cs._id), initiating_mentor_name: cs.full_name,
+  meeting_mentor_none: true, // no mentor met the student — the form now asks
   ...over,
 }, as(token));
 const decide = (body: Record<string, unknown>) =>
