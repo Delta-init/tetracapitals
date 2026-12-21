@@ -39,7 +39,8 @@ const PAGE = 500;
 const TICK_MS = 60_000;                  // every minute, so a call shows on the Calls page soon after it ends
 /** How 3CX's rows are read into calls; when it changes, the next run reads the 90 days again (calls are keyed, so none
  *  is kept twice). 2 — a call is the rows sharing its call history id, its main row the lowest Indent (V20 sends 1). */
-const PARSER = 3; // 3 — calls of our staff with numbers that aren't students' are kept too (2026-12-16)
+const PARSER = 4; // 3 — calls of our staff with numbers that aren't students' are kept too (2026-12-16)
+// 4 — …through a trunk as well (3CX gives it a DN of its own, 10001), and every number a student has (2026-12-21)
 const LOCK_MS = 15 * 60_000;
 const EXTENSIONS_EVERY_MS = 6 * 3_600_000;
 export const LINK_TTL_S = 10 * 60;
@@ -92,6 +93,16 @@ export function phoneKey(raw: unknown): string {
   const d = String(raw ?? "").replace(/\D/g, "").replace(/^00/, "");
   return d.length >= 7 ? d.slice(-9) : "";
 }
+
+/** Every number in a phone box — some hold two ("0501112233 / 0509998877") — as keys; the box read whole last, as before. */
+export function phoneKeys(raw: unknown): string[] {
+  const parts = String(raw ?? "").split(/[\n\r,;/|&]+| - /).map(phoneKey);
+  return [...new Set([...parts, phoneKey(raw)])].filter(Boolean);
+}
+
+/** An outside line: 3CX numbers its trunks 10000 and up, on the same field as extensions. */
+const isTrunk = (dn: string) => /^1\d{4}$/.test(dn);
+const isExtension = (dn: string) => /^\d{2,6}$/.test(dn) && !isTrunk(dn);
 
 interface Side { dn: string; number: string; key: string; name: string }
 
@@ -160,7 +171,7 @@ export function parseCall(group: any[], isStudent: (numberKey: string) => boolea
   if (!main || !Number.isFinite(started)) return null;
   const src = sideOf(main, "Source");
   const dst = sideOf(main, "Destination");
-  const outside = (s: Side) => !!s.key && !/^\d{2,6}$/.test(s.dn);
+  const outside = (s: Side) => !!s.key && !isExtension(s.dn);
   const studentIn = !!src.key && isStudent(src.key);
   const notStudent = !studentIn && !(dst.key && isStudent(dst.key));
   if (notStudent && (!isStaff || (!outside(src) && !outside(dst)))) return null;
@@ -173,7 +184,7 @@ export function parseCall(group: any[], isStudent: (numberKey: string) => boolea
   const extOf = (r: any): Side | null => {
     for (const which of order) {
       const s = sideOf(r, which);
-      if (/^\d{2,6}$/.test(s.dn) && s.key !== student.key) return s;
+      if (isExtension(s.dn) && s.key !== student.key) return s;
     }
     return null;
   };
@@ -238,10 +249,14 @@ export async function studentsByPhone(): Promise<Map<string, any>> {
     { phone: { $nin: [null, ""] } },
     { projection: { full_name: 1, student_code: 1, phone: 1, primary_mentor_id: 1 } },
   );
+  const more: [string, any][] = [];
   for await (const s of students) {
     const k = phoneKey((s as any).phone);
     if (k && !map.has(k)) map.set(k, s);
+    for (const other of phoneKeys((s as any).phone)) if (other !== k) more.push([other, s]);
   }
+  // A second number in the box, after everyone's own: it never takes a number from the student it was matched to.
+  for (const [k, s] of more) if (!map.has(k)) map.set(k, s);
   return map;
 }
 

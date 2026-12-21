@@ -17,7 +17,7 @@ const client = await new MongoClient(uri).connect();
 const db = client.db(dbName);
 await db.dropDatabase();
 
-const { parseCall, isStaffExtension, phoneKey } = await import("../students/calls");
+const { parseCall, isStaffExtension, phoneKey, phoneKeys, studentsByPhone } = await import("../students/calls");
 
 // ── reading rows ──
 const users = new Map<string, any[]>([
@@ -48,6 +48,16 @@ const stu = parseCall(call("499", "499", STUDENT, STUDENT), isStudent, isStaff);
 check("a student call on any extension: kept as before, a student", !!stu && !stu.not_student && stu.number_key === phoneKey(STUDENT) && stu.direction === "out");
 const stuIn = parseCall(call(STUDENT, STUDENT, "431", "431"), isStudent, isStaff);
 check("…incoming student call", !!stuIn && !stuIn.not_student && stuIn.direction === "in");
+// Through a trunk, as 3CX really sends them: the outside end has the trunk's DN (10001), its number only as caller ID.
+const trunkOut = parseCall(call("431", "431", "10001", OTHER), isStudent, isStaff);
+check("staff calls another number through a trunk: kept, out", !!trunkOut && trunkOut.not_student && trunkOut.direction === "out" && trunkOut.extension === "431" && trunkOut.number === OTHER, JSON.stringify(trunkOut));
+const trunkIn = parseCall(call("10003", `+${OTHER}`, "431", ""), isStudent, isStaff);
+check("another number calls in through a trunk: kept, in", !!trunkIn && trunkIn.not_student && trunkIn.direction === "in" && trunkIn.extension === "431", JSON.stringify(trunkIn));
+check("trunk to an extension of nobody: not kept", parseCall(call("10001", OTHER, "499", ""), isStudent, isStaff) === null);
+const trunkStu = parseCall(call("431", "431", "10001", STUDENT), isStudent, isStaff);
+check("a student through a trunk: still a student", !!trunkStu && !trunkStu.not_student && trunkStu.extension === "431");
+check("two numbers in one box: both", ["501112233", "509998877"].every((k) => phoneKeys("+971 50 111 2233 / 971509998877").includes(k)));
+check("one number: just it", phoneKeys("+971 50-111-2233").join() === "501112233");
 
 // ── the Calls page ──
 const u = (name: string, app_role: string, extra: any = {}) => ({ _id: new ObjectId(), full_name: name, email: `${name.replace(/\W/g, "").toLowerCase()}@e2e.test`, app_role, status: "active", ...extra });
@@ -67,6 +77,11 @@ await db.collection("student_calls").insertMany([
 const { connectDb, closeDb } = await import("../db");
 const { getCalls } = await import("../functions/studentCalls");
 await connectDb();
+const two = { _id: new ObjectId(), full_name: "Two Numbers", student_code: "STU-2", phone: `0507776655 / ${STUDENT}`, primary_mentor_id: String(cs1._id), status: "ACTIVE" };
+await db.collection("students").insertOne(two as any);
+const map = await studentsByPhone();
+check("a first number in the box finds its student", map.get("507776655")?.student_code === "STU-2");
+check("…a number already someone's stays theirs", map.get(phoneKey(STUDENT))?.student_code === "STU-1", map.get(phoneKey(STUDENT))?.student_code);
 const as = (x: any): any => ({ id: String(x._id), email: x.email, full_name: x.full_name, app_role: x.app_role });
 const list = async (who: any, body: any) => (await (await getCalls(new Request("http://x/", { method: "POST", body: JSON.stringify(body) }), as(who))).json()) as any;
 let r = await list(admin, { range: "7" });
