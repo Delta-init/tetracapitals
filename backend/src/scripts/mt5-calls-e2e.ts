@@ -201,6 +201,85 @@ check("at the time: one more", n === 1);
 n = await mt5CallReminderTick(atMs + 2 * 60 * 60_000);
 check("two hours late: none", n === 0);
 
+step("The bonus request, raised by the MT5 Desk");
+const fee = (inv: string, extra: Record<string, unknown> = {}) => ({
+  invoice_id: inv, invoice_number: `IN-${inv}`, course: "MARKET BREAK-OUT TRADING PROGRAM", currency: "AED",
+  fee_minor: 550_000, paid_minor: 550_000, balance_minor: 0, status: "paid",
+  bonus_given: true, bonus_minor: 50_000, bonus_currency: "USD", ...extra,
+});
+const s7 = student(7, { course_fees: [fee("inv-7")] });                                                                   // paid in full, $500
+const s8 = student(8, { course_fees: [fee("inv-8", { paid_minor: 275_000, balance_minor: 275_000, status: "partial", bonus_minor: 100_000 })] }); // part paid, $1,000
+const s9 = student(9, { course_fees: [fee("inv-9", { paid_minor: 100_000, balance_minor: 450_000, status: "partial" })] }); // under AED 2,000 paid
+const s10 = student(10, { course_fees: [fee("inv-10")] });
+await db.collection("students").insertMany([s7, s8, s9, s10] as any[]);
+const book = async (s: any) => (await fn("bookMt5Call", tCs, { studentId: String(s._id), at: inMin(20), deskId: String(desk._id) })).body?.call?.id;
+const creditsOf = (s: any) => db.collection("funding_transactions").find({ student_id: String(s._id), bonus_credit: "sales_close" }).toArray();
+
+const c7 = await book(s7);
+r = await fn("getMt5CallBonus", tDesk, { callId: c7 });
+check("the desk sees the bonus finance / the sales CRM sent: $500 to raise", r.status === 200 && r.body.waiting.length === 1 && r.body.waiting[0].promised === 500 && r.body.waiting[0].now === 500 && r.body.waiting[0].currency === "USD" && r.body.waiting[0].half === false, JSON.stringify(r.body));
+r = await fn("getMt5CallBonus", tDesk2, { callId: c7 });
+check("…not another desk person's call", r.status === 403);
+r = await fn("getMt5CallBonus", tCs, { callId: c7 });
+check("…and not the CS through here", r.status === 403);
+r = await fn("raiseMt5CallBonus", tDesk, { callId: c7, bonus: [{ invoiceId: "inv-7", amount: 500 }] });
+check("no bonus before the MT5 account is in", r.status === 409, `${r.status} ${JSON.stringify(r.body)}`);
+r = await fn("saveMt5CallOutcome", tDesk, { callId: c7, outcome: "collected", login: "81230007", server: "Broker-Live 2", bonus: [{ invoiceId: "inv-7", amount: 0 }] });
+check("an amount of 0 is refused before anything is saved", r.status === 400 && (await db.collection("mt5_calls").findOne({ _id: new ObjectId(c7) }))?.status === "booked", `${r.status} ${JSON.stringify(r.body)}`);
+r = await fn("saveMt5CallOutcome", tDesk, { callId: c7, outcome: "collected", login: "81230007", server: "Broker-Live 2", bonus: [{ invoiceId: "inv-7", amount: 500 }] });
+let cr: any[] = await creditsOf(s7);
+check("Got the account + bonus: one request raised with it", r.status === 200 && r.body.call.status === "collected" && r.body.bonus_raised === 1 && cr.length === 1, `${r.status} ${JSON.stringify(r.body)}`);
+check("…the request the CS's Send makes: pending, a credit only, $500 in that MT5, by the desk person", cr[0]?.type === "BONUS" && cr[0]?.status === "PENDING" && cr[0]?.amount_usd === 500 && cr[0]?.mt5_login === "81230007" && cr[0]?.requested_by_name === "Desk One" && cr[0]?.primary_mentor_id === String(cs._id) && !cr[0]?.amount_typed && !cr[0]?.bonus_part && /MT5 Desk/.test(cr[0]?.notes ?? ""), JSON.stringify(cr[0]));
+r = await fn("raiseMt5CallBonus", tDesk, { callId: c7, bonus: [{ invoiceId: "inv-7", amount: 500 }] });
+check("once per invoice: a second raise is refused", r.status === 409 && (await creditsOf(s7)).length === 1, `${r.status}`);
+r = await fn("getSalesBonusToSend", tCs, { studentId: String(s7._id) });
+check("…and nothing is left for the CS's Bonus pending badge", r.status === 200 && r.body.bonuses.length === 0);
+const bonusBell = await db.collection("notifications").find({ type: "mt5_call_bonus_raised" }).toArray().catch(() => []);
+const hist = await db.collection("student_history").findOne({ student_id: String(s7._id), type: "bonus_sent" });
+check("the CS is told, and the student's history says the MT5 Desk sent it", bonusBell.length === 1 && /MT5 Desk/.test(String((hist as any)?.text ?? "")), `${bonusBell.length} ${JSON.stringify(hist)}`);
+
+const c8 = await book(s8);
+r = await fn("saveMt5CallOutcome", tDesk, { callId: c8, outcome: "collected", login: "81230008", server: "Broker-Live 2" });
+check("the account without the bonus: nothing raised", r.status === 200 && r.body.bonus_raised === undefined && (await creditsOf(s8)).length === 0);
+r = await fn("listMt5Calls", tDesk, { tab: "done" });
+const row8 = r.body.calls.find((c: any) => c.id === c8), row7 = r.body.calls.find((c: any) => c.id === c7);
+check("the desk's done list says whose bonus is still to raise", row8?.bonus_to_raise === 1 && row7?.bonus_to_raise === 0, JSON.stringify([row7?.bonus_to_raise, row8?.bonus_to_raise]));
+r = await fn("getMt5CallBonus", tDesk, { callId: c8 });
+check("part paid: half of the $1,000 now", r.body.waiting?.[0]?.half === true && r.body.waiting[0].now === 500 && r.body.waiting[0].promised === 1000, JSON.stringify(r.body));
+r = await fn("raiseMt5CallBonus", tDesk, { callId: c8, bonus: [{ invoiceId: "inv-8", amount: 300 }] });
+cr = await creditsOf(s8);
+check("the desk types $300: raised as typed, the first half, and it says so", r.status === 200 && r.body.raised === 1 && cr.length === 1 && cr[0].amount_usd === 300 && cr[0].bonus_part === "first_half" && cr[0].amount_typed?.promised === 1000 && cr[0].amount_typed?.own === 500 && cr[0].amount_typed?.by_name === "Desk One" && /Amount typed by Desk One: \$300/.test(cr[0].notes), JSON.stringify(cr[0]));
+const { settleSalesBonusHalves } = await import("../functions/studentFollowups");
+await db.collection("students").updateOne({ _id: s8._id }, { $set: { "course_fees.0.paid_minor": 550_000, "course_fees.0.balance_minor": 0, "course_fees.0.status": "paid" } });
+await settleSalesBonusHalves(await db.collection("students").findOne({ _id: s8._id }));
+cr = await creditsOf(s8);
+check("paid in full while pending: the typed amount stays as typed", cr.length === 1 && cr[0].amount_usd === 300 && cr[0].bonus_part === "first_half", JSON.stringify(cr.map((c) => [c.amount_usd, c.bonus_part])));
+await db.collection("funding_transactions").updateOne({ _id: cr[0]._id }, { $set: { status: "APPROVED" } });
+await settleSalesBonusHalves(await db.collection("students").findOne({ _id: s8._id }));
+cr = await creditsOf(s8);
+const rest = cr.find((c) => c.bonus_part === "rest");
+check("once approved: the rest is what is left of the bonus, $700", cr.length === 2 && rest?.amount_usd === 700 && rest?.mt5_login === "81230008", JSON.stringify(cr.map((c) => [c.amount_usd, c.bonus_part])));
+
+const c9 = await book(s9);
+r = await fn("getMt5CallBonus", tDesk, { callId: c9 });
+check("under AED 2,000 paid: the bonus waits, nothing to raise", r.body.waiting.length === 0 && r.body.held.length === 1, JSON.stringify(r.body));
+r = await fn("saveMt5CallOutcome", tDesk, { callId: c9, outcome: "collected", login: "81230009", server: "Broker-Live 2", bonus: [{ invoiceId: "inv-9", amount: 500 }] });
+check("…asked anyway: the account is kept, the bonus refused with why", r.status === 200 && r.body.call.status === "collected" && r.body.bonus_raised === 0 && /still owed/.test(r.body.bonus_error ?? "") && (await creditsOf(s9)).length === 0, JSON.stringify(r.body));
+
+const c10 = await book(s10);
+await fn("saveMt5CallOutcome", tDesk, { callId: c10, outcome: "collected", login: "81230010", server: "Broker-Live 2" });
+r = await fn("raiseMt5CallBonus", tDesk2, { callId: c10, bonus: [{ invoiceId: "inv-10", amount: 500 }] });
+check("another desk person can't raise it", r.status === 403);
+r = await fn("raiseMt5CallBonus", tDesk, { callId: c10, bonus: [{ invoiceId: "inv-7", amount: 500 }] });
+check("another student's invoice is refused", r.status === 409);
+r = await fn("raiseMt5CallBonus", tDesk, { callId: c10, bonus: [{ invoiceId: "inv-10", amount: 1_000_000 }] });
+check("a slip of a figure is refused", r.status === 400);
+r = await fn("raiseMt5CallBonus", tAdmin, { callId: c10, bonus: [{ invoiceId: "inv-10", amount: 750 }] });
+cr = await creditsOf(s10);
+check("an admin may raise it too — above the bonus, kept as typed", r.status === 200 && cr.length === 1 && cr[0].amount_usd === 750 && cr[0].amount_typed?.promised === 500 && !cr[0].bonus_part, JSON.stringify(cr[0]));
+r = await fn("sendSalesBonusCredit", tDesk, { studentId: String(s10._id), mt5Login: "81230010" });
+check("the desk still can't use the CS's own Send", r.status === 403);
+
 console.log(`\n${pass} passed, ${fail} failed`);
 await client.close();
 process.exit(fail ? 1 : 0);

@@ -38,7 +38,7 @@ import { getLedgerBreakdown } from "./commissionLedgerBreakdown";
 import { getDashboardCsPending, getDashboardCsReport, getDashboardMentorPending } from "./dashboardPending";
 import { getMyReminders, getStudentReminders, saveReminder, setReminderDone, deleteReminder, getTeamReminders, getReminderTeamScope } from "./reminders";
 import { getStudentWorkflow, getStudentWorkflowStudents } from "./studentWorkflow";
-import { getMt5Needs, listMt5CallsFn, listMt5Desk, getStudentMt5Calls, bookMt5CallFn, saveMt5CallOutcome, editMt5CallOutcome } from "./mt5Calls";
+import { getMt5Needs, listMt5CallsFn, listMt5Desk, getStudentMt5Calls, bookMt5CallFn, saveMt5CallOutcome, editMt5CallOutcome, getMt5CallBonus, raiseMt5CallBonusFn } from "./mt5Calls";
 import { isMt5Desk } from "../students/mt5Calls";
 import { setEnrolment, setStudentPriority, getLmsEnrolment, syncLmsEnrolmentNow } from "./studentEnrolment";
 import { updateStudentDetails } from "./studentDetails";
@@ -205,6 +205,8 @@ const AUTHED: Record<string, AuthedHandler> = {
   bookMt5Call: bookMt5CallFn,
   saveMt5CallOutcome,
   editMt5CallOutcome,
+  getMt5CallBonus,
+  raiseMt5CallBonus: raiseMt5CallBonusFn,
   updateStudentDetails,
   getOnboardingDraft,
   setOnboarding,
@@ -405,7 +407,7 @@ const AUTHED_NOBODY: Record<string, () => Promise<Response>> = {
 
 /** What the MT5 Desk may call besides the Sales role's reads: how its calls went, and its own WhatsApp. */
 const MT5_DESK_MAY_CALL = new Set([
-  "saveMt5CallOutcome", "editMt5CallOutcome",
+  "saveMt5CallOutcome", "editMt5CallOutcome", "getMt5CallBonus", "raiseMt5CallBonus",
   "connectWhatsApp", "disconnectWhatsApp", "markWhatsAppRead", "sendWhatsApp", "sendWhatsAppFile",
   "saveWhatsAppSavedMessage", "deleteWhatsAppSavedMessage",
 ]);

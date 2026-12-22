@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { createPageUrl } from '@/utils';
-import { BookMt5CallDialog, Mt5OutcomeDialog, Mt5EditDialog, MT5_DESK_ROLE, SEND_BACK, dubai, mt5Fn } from '@/components/students/mt5Calls';
+import { BookMt5CallDialog, Mt5OutcomeDialog, Mt5EditDialog, Mt5BonusDialog, MT5_DESK_ROLE, SEND_BACK, dubai, mt5Fn } from '@/components/students/mt5Calls';
 
 /* ────────────────────────────────────────────────────────────────────────────
    MT5 calls (the user, 2026-12-13; backend students/mt5Calls.ts).
@@ -42,6 +42,7 @@ function CallsTable({ desk }) {
   const [tab, setTab] = useState('today');
   const [deskId, setDeskId] = useState('all');
   const [doing, setDoing] = useState(null);
+  const [raising, setRaising] = useState(null);    // a collected call whose bonus is being raised
   const [editing, setEditing] = useState(null);   // a collected call's details being corrected
   const { data, isLoading } = useQuery({
     queryKey: ['mt5-calls', tab, deskId],
@@ -114,6 +115,9 @@ function CallsTable({ desk }) {
                     {c.status === 'sent_back' && <div className="mt-1 text-xs text-gray-600">{SEND_BACK[c.reason]}{c.outcome_note ? ` — ${c.outcome_note}` : ''}</div>}
                   </td>
                   <td className="px-3 py-2 text-right whitespace-nowrap">
+                    {c.status === 'collected' && desk && c.bonus_to_raise > 0 && (
+                      <Button size="sm" className="mr-2" onClick={() => setRaising(c)}>Raise bonus</Button>
+                    )}
                     {c.status === 'collected' && desk && (
                       <Button size="sm" variant="outline" onClick={() => setEditing(c)}><Pencil className="mr-1 h-3.5 w-3.5" />Edit</Button>
                     )}
@@ -132,6 +136,7 @@ function CallsTable({ desk }) {
       </div>
       <Mt5OutcomeDialog call={doing} onOpenChange={(o) => !o && setDoing(null)} />
       <Mt5EditDialog call={editing} onOpenChange={(o) => !o && setEditing(null)} />
+      <Mt5BonusDialog call={raising} onOpenChange={(o) => !o && setRaising(null)} />
     </div>
   );
 }

@@ -170,7 +170,105 @@ export function Mt5EditDialog({ call, onOpenChange }) {
   );
 }
 
-/** After the call: got the account (login, server, email) or back to the CS with why. */
+const moneyOf = (amount, currency) => (currency === 'USD' ? `$${Number(amount).toLocaleString('en-US')}` : `${currency} ${Number(amount).toLocaleString('en-US')}`);
+const bonusKey = (callId) => ['mt5-call-bonus', callId];
+
+/**
+ * The student's sales-close bonus on a call (2026-12-23, backend students/mt5CallBonus.ts): what finance and the sales
+ * CRM sent, with the amount to raise — the desk may type another. `picked`: { [invoiceId]: { on, amount } }.
+ */
+function BonusToRaise({ bonus, picked, setPicked }) {
+  if (!bonus) return null;
+  const { waiting = [], held = [], raised = [] } = bonus;
+  if (!waiting.length && !held.length && !raised.length) return <p className="text-xs text-gray-500">No bonus from finance or the sales CRM for this student.</p>;
+  const set = (id, patch) => setPicked((p) => ({ ...p, [id]: { ...p[id], ...patch } }));
+  return (
+    <div className="space-y-2 rounded-md border border-gray-200 p-3">
+      <div className="text-sm font-medium">Bonus request</div>
+      {waiting.map((b) => {
+        const mine = picked[b.invoice_id] ?? { on: true, amount: String(b.now) };
+        return (
+          <div key={b.invoice_id} className="space-y-1">
+            <label className="flex items-start gap-2 text-sm">
+              <input type="checkbox" className="mt-1" checked={mine.on} onChange={(e) => set(b.invoice_id, { on: e.target.checked, amount: mine.amount })} />
+              <span>
+                Raise for {b.course || 'the course'}{b.invoice_number ? ` · ${b.invoice_number}` : ''}
+                <span className="block text-xs text-gray-500">
+                  Finance / sales CRM: {moneyOf(b.promised, b.currency)}{b.half ? ` — part paid (${b.owed} still owed), so half now: ${moneyOf(b.now, b.currency)}` : ''}
+                </span>
+              </span>
+            </label>
+            {mine.on && (
+              <label className="ml-6 flex items-center gap-2 text-sm"><span className="text-gray-600">Amount ({b.currency})</span>
+                <Input className="h-8 w-32" inputMode="decimal" value={mine.amount}
+                  onChange={(e) => set(b.invoice_id, { on: true, amount: e.target.value.replace(/[^0-9.]/g, '') })} />
+                {Number(mine.amount) !== b.now && Number(mine.amount) > 0 && <span className="text-xs text-amber-700">differs from {moneyOf(b.now, b.currency)}</span>}
+              </label>
+            )}
+          </div>
+        );
+      })}
+      {held.map((b) => (
+        <p key={b.invoice_id} className="text-xs text-amber-700">{b.course || 'Course'}{b.invoice_number ? ` · ${b.invoice_number}` : ''}: {moneyOf(b.promised, b.currency)} waits — {b.owed} still owed on the course.</p>
+      ))}
+      {raised.map((r, i) => (
+        <p key={i} className="text-xs text-gray-600">Already raised: {r.course || 'course'}{r.invoice_number ? ` · ${r.invoice_number}` : ''} {moneyOf(r.amount, r.currency)}{r.part === 'first_half' ? ' (first half)' : r.part === 'rest' ? ' (the rest)' : ''} · {r.status.toLowerCase()}{r.by_name ? ` · by ${r.by_name}` : ''}</p>
+      ))}
+    </div>
+  );
+}
+
+/** The picked bonuses as the API takes them, or a message when an amount is wrong. */
+const asksOf = (bonus, picked) => {
+  const out = [];
+  for (const b of bonus?.waiting ?? []) {
+    const mine = picked[b.invoice_id] ?? { on: true, amount: String(b.now) };
+    if (!mine.on) continue;
+    const amount = Number(mine.amount);
+    if (!Number.isFinite(amount) || !(amount > 0)) return { error: `Type the bonus amount for ${b.course || 'the course'}, or untick it` };
+    out.push({ invoiceId: b.invoice_id, amount });
+  }
+  return { asks: out };
+};
+
+/** Raise the bonus on a call whose MT5 account is already in (2026-12-23). */
+export function Mt5BonusDialog({ call, onOpenChange }) {
+  const qc = useQueryClient();
+  const [picked, setPicked] = useState({});
+  const [err, setErr] = useState('');
+  useEffect(() => { setPicked({}); setErr(''); }, [call?.id]);
+  const { data: bonus, isLoading } = useQuery({ queryKey: bonusKey(call?.id), queryFn: () => fn('getMt5CallBonus', { callId: call.id }), enabled: !!call });
+  const save = useMutation({
+    mutationFn: (asks) => fn('raiseMt5CallBonus', { callId: call.id, bonus: asks }),
+    onSuccess: (d) => { toast.success(d.raised ? 'Bonus request raised — the CS is told' : 'It was raised already'); invalidateMt5(qc); qc.invalidateQueries({ queryKey: ['mt5-call-bonus'] }); onOpenChange(false); },
+    onError: (e) => setErr(e.message),
+  });
+  const submit = () => {
+    const { asks, error } = asksOf(bonus, picked);
+    if (error) return setErr(error);
+    if (!asks.length) return setErr('Tick the bonus to raise');
+    setErr('');
+    save.mutate(asks);
+  };
+  return (
+    <Dialog open={!!call} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Raise bonus: {call?.student_name}</DialogTitle>
+          <DialogDescription>To credit in MT5 {call?.mt5_login} · {call?.mt5_server}. It goes to MT5 Approvals; the CS ({call?.cs_name || 'who booked it'}) is told.</DialogDescription>
+        </DialogHeader>
+        {isLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <BonusToRaise bonus={bonus} picked={picked} setPicked={setPicked} />}
+        {err && <p className="text-sm text-red-600">{err}</p>}
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button onClick={submit} disabled={save.isPending || !bonus?.waiting?.length}>{save.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Raise bonus request</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** After the call: got the account (login, server, email) — with the bonus request, if one is waiting — or back to the CS with why. */
 export function Mt5OutcomeDialog({ call, onOpenChange }) {
   const qc = useQueryClient();
   const [outcome, setOutcome] = useState('collected');
@@ -179,11 +277,18 @@ export function Mt5OutcomeDialog({ call, onOpenChange }) {
   const [email, setEmail] = useState('');
   const [note, setNote] = useState('');
   const [err, setErr] = useState('');
-  useEffect(() => { if (call) { setOutcome('collected'); setLogin(''); setServer(''); setEmail(''); setNote(''); setErr(''); } }, [call?.id]);
+  const [picked, setPicked] = useState({});
+  useEffect(() => { if (call) { setOutcome('collected'); setLogin(''); setServer(''); setEmail(''); setNote(''); setErr(''); setPicked({}); } }, [call?.id]);
+  const { data: bonus } = useQuery({ queryKey: bonusKey(call?.id), queryFn: () => fn('getMt5CallBonus', { callId: call.id }), enabled: !!call });
 
   const save = useMutation({
-    mutationFn: () => fn('saveMt5CallOutcome', { callId: call.id, outcome, login, server, email, note }),
-    onSuccess: () => { toast.success(outcome === 'collected' ? 'MT5 account saved — the CS is told' : 'Sent back to the CS to book again'); invalidateMt5(qc); onOpenChange(false); },
+    mutationFn: (asks) => fn('saveMt5CallOutcome', { callId: call.id, outcome, login, server, email, note, ...(asks?.length ? { bonus: asks } : {}) }),
+    onSuccess: (d) => {
+      if (outcome !== 'collected') toast.success('Sent back to the CS to book again');
+      else if (d.bonus_error) toast.warning(`MT5 account saved — but the bonus was not raised: ${d.bonus_error}`);
+      else toast.success(d.bonus_raised ? 'MT5 account saved and the bonus request raised — the CS is told' : 'MT5 account saved — the CS is told');
+      invalidateMt5(qc); qc.invalidateQueries({ queryKey: ['mt5-call-bonus'] }); onOpenChange(false);
+    },
     onError: (e) => setErr(e.message),
   });
   const submit = () => {
@@ -191,6 +296,10 @@ export function Mt5OutcomeDialog({ call, onOpenChange }) {
       if (!/^\d{4,15}$/.test(login.replace(/\s+/g, ''))) return setErr('The MT5 login is its number: 4 to 15 digits');
       if (!server.trim()) return setErr('Which MT5 server is it on?');
       if (email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return setErr("That MT5 email doesn't look right");
+      const { asks, error } = asksOf(bonus, picked);
+      if (error) return setErr(error);
+      setErr('');
+      return save.mutate(asks);
     }
     setErr('');
     save.mutate();
@@ -220,6 +329,7 @@ export function Mt5OutcomeDialog({ call, onOpenChange }) {
                 <Input type="email" value={email} onChange={(e) => { setEmail(e.target.value); setErr(''); }} placeholder="name@example.com" /></label>
             </div>
           )}
+          {outcome === 'collected' && <BonusToRaise bonus={bonus} picked={picked} setPicked={setPicked} />}
           <label className="block space-y-1 text-sm"><span className="font-medium">Note</span>
             <Textarea rows={2} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} placeholder={outcome === 'collected' ? 'Opened on the phone app' : 'Asked to call tomorrow evening'} /></label>
           <p className="text-xs text-gray-500">Never write the MT5 password here.</p>

@@ -56,11 +56,13 @@ export function salesBonusOf(student: any) {
 /**
  * Each sales-close bonus not raised yet goes to the admins to credit in `login` — a credit only; how many went.
  * `receipts`: a receipt uploaded for an invoice finance sent none for (the Bonus pending badge, 2026-10-12), kept on
- * the request; `only`: just these invoices.
+ * the request; `only`: just these invoices; `amounts`: the amount to raise for an invoice instead of its own (the MT5
+ * Desk types what goes now, 2026-12-23) — one that differs is kept on the request (`amount_typed`), which the halves
+ * then leave as typed.
  */
 export async function raiseSalesBonusCredits(
   student: any, login: string, user: AuthUser,
-  opts: { receipts?: Map<string, { url: string; name: string }>; only?: Set<string>; via?: string } = {},
+  opts: { receipts?: Map<string, { url: string; name: string }>; only?: Set<string>; via?: string; amounts?: Map<string, number> } = {},
 ): Promise<number> {
   let raised = 0;
   for (const b of salesBonusOf(student)) {
@@ -70,9 +72,13 @@ export async function raiseSalesBonusCredits(
     if (opts.only && !opts.only.has(b.invoice_id)) continue;
     const receipt = opts.receipts?.get(b.invoice_id);
     const half = b.stage === "half";
-    const amount = half ? halfOf(b.amount) : b.amount;
+    const own = half ? halfOf(b.amount) : b.amount;
+    const given = opts.amounts?.get(b.invoice_id);
+    const amount = given !== undefined && given > 0 ? given : own;
+    const typed = amount !== own;
     const money = moneyOf(b.amount, b.currency);
     const now = new Date().toISOString();
+    const typedNote = typed ? ` Amount typed by ${who(user)}: ${moneyOf(amount, b.currency)} (finance / the sales CRM: ${money}${half ? `, half of it ${moneyOf(own, b.currency)}` : ""}).` : "";
     // Once per invoice: an upsert, so a second log (or two at once) finds it there — the first half too.
     const res = await col("funding_transactions").updateOne(
       { student_id: String(student._id), bonus_credit: "sales_close", "sales_close.invoice_id": b.invoice_id },
@@ -80,6 +86,7 @@ export async function raiseSalesBonusCredits(
         $setOnInsert: {
           type: "BONUS", status: "PENDING", bonus_credit: "sales_close",
           ...(half ? { bonus_part: "first_half" } : {}),
+          ...(typed ? { amount_typed: { amount, own, promised: b.amount, currency: b.currency, by_id: user.id, by_name: who(user), at: now } } : {}),
           sales_close: { invoice_id: b.invoice_id, invoice_number: b.invoice_number, course: b.course },
           ...amountsOf(amount, b.currency),
           mt5_login: login, tags: [], payment_method: "", screenshot_url: receipt?.url ?? "",
@@ -90,8 +97,8 @@ export async function raiseSalesBonusCredits(
           initiating_mentor_id: user.id, initiating_mentor_name: who(user), upline_commission_percentage: 0,
           requested_by_id: user.id, requested_by_name: who(user), requested_at: now,
           notes: half
-            ? `Sales-close bonus credit, first half — ${b.course || "the course"}${b.invoice_number ? `, invoice ${b.invoice_number}` : ""}: ${money} promised at the close; the course is part paid, so ${moneyOf(amount, b.currency)} now and the rest once it is paid in full. Credit ${moneyOf(amount, b.currency)} in MT5 ${login}. No commission on it.${opts.via ? ` ${opts.via}` : ""}`
-            : `Sales-close bonus credit — ${b.course || "the course"}${b.invoice_number ? `, invoice ${b.invoice_number}` : ""}: ${money} promised at the close. Credit it in MT5 ${login}. No commission on it.${opts.via ? ` ${opts.via}` : ""}`,
+            ? `Sales-close bonus credit, first half — ${b.course || "the course"}${b.invoice_number ? `, invoice ${b.invoice_number}` : ""}: ${money} promised at the close; the course is part paid, so ${moneyOf(amount, b.currency)} now and the rest once it is paid in full. Credit ${moneyOf(amount, b.currency)} in MT5 ${login}. No commission on it.${typedNote}${opts.via ? ` ${opts.via}` : ""}`
+            : `Sales-close bonus credit — ${b.course || "the course"}${b.invoice_number ? `, invoice ${b.invoice_number}` : ""}: ${money} promised at the close. Credit ${typed ? moneyOf(amount, b.currency) : "it"} in MT5 ${login}. No commission on it.${typedNote}${opts.via ? ` ${opts.via}` : ""}`,
           created_date: now, updated_date: now,
         },
       },
@@ -122,7 +129,8 @@ export type HalvesChange = { invoice_number: string; course: string; change: "sp
  *   - part paid (AED 2,000+), a pending request for the whole bonus → it becomes the first half;
  *   - paid in full, the first half still pending → it becomes the whole bonus again (credited once);
  *   - paid in full, the first half approved → the rest goes to MT5 Approvals, for the same MT5.
- * A decided whole bonus, or a rejected first half, is left as it is. `dryRun`: only says what it would do.
+ * A decided whole bonus, or a rejected first half, is left as it is — and so is a pending one whose amount was typed
+ * (`amount_typed`, the MT5 Desk): never split or made whole over what was typed; its rest is what is left of the bonus. `dryRun`: only says what it would do.
  */
 export async function settleSalesBonusHalves(student: any, opts: { dryRun?: boolean } = {}): Promise<HalvesChange[]> {
   const sid = String(student?._id ?? "");
@@ -139,7 +147,7 @@ export async function settleSalesBonusHalves(student: any, opts: { dryRun?: bool
     const change = (kind: HalvesChange["change"], amount: number, id: unknown) =>
       changes.push({ invoice_number: b.invoice_number, course: b.course, change: kind, amount, currency: b.currency, request_id: String(id) });
 
-    if (b.stage === "half" && !main.bonus_part && main.status === "PENDING") {
+    if (b.stage === "half" && !main.bonus_part && main.status === "PENDING" && !main.amount_typed) {
       const half = halfOf(b.amount);
       change("split", half, main._id);
       if (opts.dryRun) continue;
@@ -148,7 +156,7 @@ export async function settleSalesBonusHalves(student: any, opts: { dryRun?: bool
           notes: [main.notes, `Now the first half: the course is part paid, so ${moneyOf(half, b.currency)} of the ${moneyOf(b.amount, b.currency)} now and the rest once it is paid in full (${now.slice(0, 10)}).`].filter(Boolean).join("\n") },
       });
       if (res.modifiedCount) await history(sid, `Sales-close bonus, ${on}: the course is part paid — half (${moneyOf(half, b.currency)}) can be credited now, the rest once it is paid in full`);
-    } else if (b.stage === "full" && main.bonus_part === "first_half" && main.status === "PENDING") {
+    } else if (b.stage === "full" && main.bonus_part === "first_half" && main.status === "PENDING" && !main.amount_typed) {
       change("merged", b.amount, main._id);
       if (opts.dryRun) continue;
       const res = await col("funding_transactions").updateOne({ _id: main._id, status: "PENDING", bonus_part: "first_half" }, {
