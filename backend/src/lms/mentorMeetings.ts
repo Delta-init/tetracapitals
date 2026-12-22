@@ -36,11 +36,13 @@ import { getCommissionReport, getReportFilters } from "../functions/reports";
      getMeetingCommissions     their Meeting mentor commission (a Chief: the team's)
      getMeetingsDone           a Chief only — their team's meetings, Converted
      getCommissionReport       the Commission report (2026-11-10: "the commission
-                               also they can see from the lms"), with the same
-                               reach as on its page here — a Senior / Junior /
-                               Sub-junior their team's, a Chief their people's —
-                               and the credits behind any number
-     getReportFilters          its teams and people to filter by
+                               also they can see from the lms") — for a mentor of
+                               any role, a Chief too, their own only, never the
+                               team's (the user, 2026-12-22: "only them only show
+                               here"; its page here keeps the team's) — and the
+                               credits behind any number
+     getReportFilters          its teams and people to filter by — for a mentor,
+                               just themself
    Never deciding, escalating or paying. The LMS's own secret in
    `x-lms-secret`, as for new students (lms/students.ts).
 
@@ -58,8 +60,8 @@ export const VIEWER_ROLES = new Set(["super_admin", "admin", "cs_manager"]);
 const ADMINS = new Set(["super_admin", "admin"]);
 const CHIEF = new Set(["chief_mentor"]);
 type Handler = (req: Request, user: AuthUser) => Promise<Response>;
-/** `viewers`: a viewer may run it too (read only). */
-const ACTIONS: Record<string, { run: Handler; roles?: Set<string>; viewers?: Set<string>; body?: (b: Record<string, unknown>, u: AuthUser) => Record<string, unknown> }> = {
+/** `viewers`: a viewer may run it too (read only). `body` overrides what was sent; `answer` trims what goes back. */
+const ACTIONS: Record<string, { run: Handler; roles?: Set<string>; viewers?: Set<string>; body?: (b: Record<string, unknown>, u: AuthUser) => Record<string, unknown>; answer?: (d: any, u: AuthUser) => unknown }> = {
   // A mentor: their own; a viewer: the ones they decide here (read only from the LMS).
   listMeetingRequests: { run: listMeetingRequests, viewers: VIEWER_ROLES, body: (_b, u) => ({ box: MENTOR_ROLES.has(u.app_role) ? "mine" : "to_decide", status: "all" }) },
   createMeetingRequest: { run: createMeetingRequest, roles: ASKS_FOR_MEETINGS },
@@ -69,9 +71,17 @@ const ACTIONS: Record<string, { run: Handler; roles?: Set<string>; viewers?: Set
   getStudentMeetingHistory: { run: getStudentMeetingHistory, viewers: VIEWER_ROLES },
   getMeetingCommissions: { run: getMeetingCommissions, viewers: VIEWER_ROLES },
   getMeetingsDone: { run: getMeetingsDone, roles: CHIEF, viewers: ADMINS },
-  getCommissionReport: { run: getCommissionReport, viewers: VIEWER_ROLES },
-  getReportFilters: { run: getReportFilters, viewers: VIEWER_ROLES },
+  // A mentor: their own commission only, whatever person, team or location is sent. "-" is nobody: an empty `cs` would be everyone.
+  getCommissionReport: { run: getCommissionReport, viewers: VIEWER_ROLES,
+    body: (_b, u) => (MENTOR_ROLES.has(u.app_role) ? { cs: u.id || "-", team: "", location: "" } : {}),
+    answer: (d, u) => (MENTOR_ROLES.has(u.app_role) && d.scope ? { ...d, scope: "own" } : d) },
+  getReportFilters: { run: getReportFilters, viewers: VIEWER_ROLES, answer: (d, u) => (MENTOR_ROLES.has(u.app_role) ? onlyThemself(d, u) : d) },
 };
+/** The report's filters for a mentor: themself and their team — nobody else to pick. */
+function onlyThemself(d: any, u: AuthUser) {
+  const people = (d.people ?? []).filter((p: any) => p.id === u.id);
+  return { ...d, scope: "own", people, teams: (d.teams ?? []).filter((t: any) => people.some((p: any) => p.team_id === t.id)) };
+}
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** The staff account with this address, as an AuthUser — a mentor's first, if the address is on more than one. */
@@ -138,7 +148,7 @@ export async function handleLmsMentorMeetings(req: Request): Promise<Response> {
     return refuse(500, "FAILED", "Something went wrong on the CS Portal");
   }
   const data: any = await res.json().catch(() => ({}));
-  if (res.ok) return ok(data);
+  if (res.ok) return ok(spec.answer ? spec.answer(data, user) : data);
   const message = String(data?.error?.message ?? data?.error ?? data?.message ?? `Refused (${res.status})`);
   return refuse(res.status, "REFUSED", message);
 }
