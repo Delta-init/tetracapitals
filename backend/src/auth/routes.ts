@@ -1,18 +1,17 @@
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { col } from "../db";
-import { json, error, unauthorized } from "../lib/response";
+import { json, error, unauthorized, forbidden } from "../lib/response";
 import { serialize, toObjectId } from "../lib/id";
 import { signJwt } from "./jwt";
 import { getAuthUser } from "./middleware";
 import { getConfiguredScope } from "../lib/scope";
-import { ALL_ROLES, type Role } from "../entities/registry";
+import { type Role } from "../entities/registry";
 
 const registerSchema = z.object({
   email: z.string().email(),
   password: z.string().min(8),
   full_name: z.string().min(1),
-  app_role: z.enum(ALL_ROLES as [Role, ...Role[]]).default("junior_mentor"),
   commission_rate: z.number().optional(),
   upline_commission_percentage: z.number().optional(),
 });
@@ -26,15 +25,13 @@ export async function handleRegister(req: Request): Promise<Response> {
   const body = await req.json().catch(() => null);
   const parsed = registerSchema.safeParse(body);
   if (!parsed.success) return error("Invalid registration payload", 400, { issues: parsed.error.issues });
-  const { email, password, full_name, app_role, commission_rate, upline_commission_percentage } = parsed.data;
+  const { email, password, full_name, commission_rate, upline_commission_percentage } = parsed.data;
 
+  // Nobody is signed in here, so this makes the first account of an empty portal and no other (2026-12-23): it used to
+  // give anyone who asked any role they named. After the first, people are added inside the portal or come from Root.
   const users = col("users");
-  const existing = await users.findOne({ email });
-  if (existing) return error("Email already registered", 409);
-
-  // First user becomes super_admin automatically (so the system is usable out of the box).
-  const isFirst = (await users.estimatedDocumentCount()) === 0;
-  const finalRole: Role = isFirst ? "super_admin" : app_role;
+  if (await users.findOne({}, { projection: { _id: 1 } })) return forbidden("Registration is closed. Ask an admin to add you.");
+  const finalRole: Role = "super_admin";
 
   const password_hash = await bcrypt.hash(password, 10);
   const now = new Date().toISOString();
