@@ -58,10 +58,15 @@ const fn = async (name: string, token: string, body: unknown): Promise<any> => {
 };
 const book = async (n: number, who: { _id: ObjectId }, mins: number) =>
   (await fn("bookMt5Call", tCs, { studentId: String(students[n - 1]!._id), at: new Date(Date.now() + mins * 60_000).toISOString(), deskId: String(who._id), note: "after 6" })).call.id as string;
+const fee = (id: string, usd: number) => ({ invoice_id: id, invoice_number: id.toUpperCase(), course: "Forex Mastery", currency: "AED", total_minor: 550_000, paid_minor: 550_000, balance_minor: 0, status: "paid", bonus_given: true, bonus_minor: usd * 100, bonus_currency: "USD" });
 const daysAgo = (d: number) => new Date(Date.now() - d * 86_400_000).toISOString();
 
 const c1 = await book(1, desk, 1);
 await fn("saveMt5CallOutcome", tDesk, { callId: c1, outcome: "collected", login: "81234567", server: "Broker-Live 2", email: "secret.mt5@e2e-desk.test", note: "phone app" });
+await db.collection("students").updateOne({ _id: students[0]!._id }, { $set: { course_fees: [fee("inv-a", 500), fee("inv-b", 1000)] } });
+await fn("raiseMt5CallBonus", tDesk, { callId: c1, bonus: [{ invoiceId: "inv-a", amount: 500 }] });
+await fn("raiseMt5CallBonus", tDesk, { callId: c1, bonus: [{ invoiceId: "inv-b", amount: 300 }] });
+await db.collection("funding_transactions").updateOne({ "sales_close.invoice_id": "inv-a" }, { $set: { status: "REJECTED", rejection_reason: "Wrong login" } });
 await fn("editMt5CallOutcome", tDesk, { callId: c1, login: "81234568", email: "other.mt5@e2e-desk.test" });
 await fn("saveMt5CallOutcome", tDesk, { callId: await book(2, desk, 1), outcome: "no_answer", note: "rang twice" });
 await book(3, desk, 5);            // replaced by the next
@@ -72,6 +77,9 @@ await fn("saveMt5CallOutcome", tCombo, { callId: await book(6, combo, 1), outcom
 const funding = (extra: Record<string, unknown>) => ({ type: "BONUS", status: "APPROVED", student_id: String(students[0]!._id), student_name: "Student 1", mt5_login: "81234568", amount_usd: 500, approved_by_id: String(combo._id), approved_at: now, ...extra });
 await db.collection("funding_transactions").insertMany([
   funding({}), funding({ status: "REJECTED", rejection_reason: "Wrong login" }), funding({ approved_at: daysAgo(40) }), funding({ status: "PENDING" }), funding({ approved_by_id: String(broker._id) }),
+  // Raised as a CS, not on the desk; and one raised on the desk before the period.
+  funding({ status: "PENDING", approved_by_id: null, bonus_credit: "sales_close", sales_close: { invoice_id: "x1" }, notes: "Sales-close bonus credit", requested_by_id: String(desk._id), requested_at: now }),
+  funding({ approved_by_id: null, bonus_credit: "sales_close", sales_close: { invoice_id: "x2" }, notes: "Raised by Desk One on the MT5 Desk.", requested_by_id: String(desk._id), requested_at: daysAgo(40), amount_usd: 100 }),
 ] as any[]);
 await db.collection("credit_requests").insertMany([
   { status: "credited", student_name: "Student 2", amount_usd: 250, decided: { at: now, by_id: String(combo._id) } },
@@ -91,8 +99,12 @@ d = row("Broker Desk");
 check("Broker Desk: their call, 2 approved (the linked request once), 1 rejected", d.broker && d.reasons.wrong_number === 1 && d.approved === 2 && d.rejected === 1, d);
 let one = await ask(`/mt5-desk/${desk._id}${q}`);
 let a = one.body.data.activity;
-check("the activity, newest first: sent back, corrected, MT5 in", a.map((x: any) => x.kind).join() === "sent_back,corrected,collected" && one.body.data.activityTotal === 3, a);
-check("…with what was done", a[0].detail === "No answer" && a[0].note === "rang twice" && a[1].detail === "MT5 login 81234567 → 81234568 · MT5 email" && a[2].detail === "MT5 81234568 · Broker-Live 2" && a[2].cs === "Cee Ess", a);
+check("the activity, newest first: sent back, corrected, the two bonuses, MT5 in", a.map((x: any) => x.kind).join() === "sent_back,corrected,bonus,bonus,collected" && one.body.data.activityTotal === 5, a);
+check("bonus requests raised on the desk: 2 for $800, one pending, one rejected — not one raised as a CS, nor an older one", JSON.stringify(d.bonus) === '{"raised":0,"usd":0,"pending":0,"approved":0,"rejected":0}'
+  && JSON.stringify(row("Desk One").bonus) === '{"raised":2,"usd":800,"pending":1,"approved":0,"rejected":1}', row("Desk One").bonus);
+check("…each with its amount, course and MT5 (a pending one follows the corrected login), what was typed over, and where it stands", a[2].detail === "$300 · Forex Mastery · MT5 81234568" && a[2].note === "Amount typed; $1,000 was promised" && a[2].status === "pending"
+  && a[3].detail === "$500 · Forex Mastery · MT5 81234567" && a[3].note === "Wrong login" && a[3].status === "rejected", a);
+check("…with what was done", a[0].detail === "No answer" && a[0].note === "rang twice" && a[1].detail === "MT5 login 81234567 → 81234568 · MT5 email" && a[4].detail === "MT5 81234568 · Broker-Live 2" && a[4].cs === "Cee Ess", a);
 one = await ask(`/mt5-desk/${combo._id}${q}`);
 check("a broker's activity has the approvals and why one was rejected", one.body.data.activity.some((x: any) => x.kind === "rejected" && x.note === "Wrong login" && x.detail === "Bonus $500 · MT5 81234568"), one.body.data.activity);
 
@@ -104,7 +116,7 @@ check("no admin, CS or plain broker admin listed", r.body.data.rows.map((x: any)
 check("who left the desk or is switched off: not active", !row("Desk Gone").active && !row("Moved On").active && d.active);
 check("before the period: not counted, but still their last activity", row("Moved On").collected === 0 && !!row("Moved On").lastActivityAt, row("Moved On"));
 r = await ask("/mt5-desk");
-check("all time counts them", row("Moved On").collected === 1 && row("Broker Desk").approved === 3, r.body.data.rows);
+check("all time counts them", row("Moved On").collected === 1 && row("Broker Desk").approved === 3 && row("Desk One").bonus.raised === 3 && row("Desk One").bonus.usd === 900, r.body.data.rows);
 r = await ask(`/mt5-desk?to=${daysAgo(30)}`);
 check("a period gone by: nothing done in it by Desk One, open calls still as of now", row("Desk One").done === 0 && row("Desk One").overdue === 1 && row("Broker Desk").approved === 1, row("Desk One"));
 one = await ask(`/mt5-desk/${desk._id}`);

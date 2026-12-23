@@ -11,7 +11,9 @@ import type { Period } from "./csOverview";
 
    In the period: the MT5 calls booked with them, the ones they finished — MT5
    account in, or sent back to the CS and why — what they corrected afterwards,
-   and, for who is a broker admin too, the MT5 approvals they decided. What is
+   the bonus requests they raised from a call (students/mt5CallBonus.ts) with
+   where each stands now, and, for who is a broker admin too, the MT5 approvals
+   they decided. What is
    open is as of now: today's, later, and overdue. A call counts for who said
    how it went (`done_by_id`), which can be an admin rather than who it was
    booked with. Somebody no longer on the desk is still listed, as not active,
@@ -21,13 +23,14 @@ import type { Period } from "./csOverview";
 
 const ACTIVITY_MAX = 500;
 
-type Kind = "collected" | "sent_back" | "corrected" | "approved" | "rejected";
-interface Event { id: string; kind: Kind; at: string; studentId: string; student: string; code: string; cs: string; detail: string; note: string; callAt: string | null }
+type Kind = "collected" | "sent_back" | "corrected" | "bonus" | "approved" | "rejected";
+type BonusStatus = "pending" | "approved" | "rejected";
+interface Event { id: string; kind: Kind; at: string; studentId: string; student: string; code: string; cs: string; detail: string; note: string; callAt: string | null; status?: BonusStatus }
 
 const blank = () => ({
   booked: 0, done: 0, collected: 0, sentBack: 0,
   reasons: { no_answer: 0, not_ready: 0, wrong_number: 0 } as Record<SendBack, number>,
-  corrections: 0, approved: 0, rejected: 0, openToday: 0, upcoming: 0, overdue: 0, lastActivityAt: null as string | null,
+  corrections: 0, bonus: { raised: 0, usd: 0, pending: 0, approved: 0, rejected: 0 }, approved: 0, rejected: 0, openToday: 0, upcoming: 0, overdue: 0, lastActivityAt: null as string | null,
 });
 type Figures = ReturnType<typeof blank>;
 
@@ -55,7 +58,7 @@ async function people(only?: string) {
 async function gather(period: Period, ids: string[]) {
   const now = new Date().toISOString();
   const dayEnd = new Date(Date.parse(`${businessToday()}T00:00:00+04:00`) + 86_400_000).toISOString();
-  const [calls, bonuses, credits, lastBonus, lastCredit] = (await Promise.all([
+  const [calls, bonuses, credits, raised, lastBonus, lastCredit] = (await Promise.all([
     // A booking replaced by a later one is not work done, nor waiting.
     col("mt5_calls").find({ status: { $ne: "replaced" }, $or: [{ desk_id: { $in: ids } }, { done_by_id: { $in: ids } }, { "edits.by_id": { $in: ids } }] }, { projection: { phone: 0, reminder: 0 } }).toArray(),
     // The approval screens write approved_by / approved_at for a rejection too.
@@ -64,10 +67,13 @@ async function gather(period: Period, ids: string[]) {
     // "Not credited" requests they answered; one tied to a funding request is that request, counted above.
     col("credit_requests").find({ status: { $in: ["credited", "already_credited"] }, "decided.by_id": { $in: ids }, "decided.at": range(period), funding_tx_id: { $in: [null, ""] } },
       { projection: { student_id: 1, student_name: 1, student_code: 1, cs_name: 1, mt5_login: 1, amount_usd: 1, decided: 1 } }).toArray(),
+    // The bonus requests raised on the MT5 Desk: their note says so — not one the same person raised as a CS.
+    col("funding_transactions").find({ bonus_credit: "sales_close", requested_by_id: { $in: ids }, notes: /MT5 Desk/ },
+      { projection: { status: 1, requested_by_id: 1, requested_at: 1, student_id: 1, student_name: 1, student_code: 1, primary_mentor_name: 1, mt5_login: 1, amount_usd: 1, amount_original: 1, amount_currency: 1, amount_typed: 1, bonus_part: 1, "sales_close.course": 1, rejection_reason: 1 } }).toArray(),
     // Their latest decision of any date, for "last active".
     col("funding_transactions").aggregate([{ $match: { status: { $in: ["APPROVED", "REJECTED"] }, approved_by_id: { $in: ids } } }, { $group: { _id: "$approved_by_id", at: { $max: "$approved_at" } } }]).toArray(),
     col("credit_requests").aggregate([{ $match: { "decided.by_id": { $in: ids } } }, { $group: { _id: "$decided.by_id", at: { $max: "$decided.at" } } }]).toArray(),
-  ])) as [any[], any[], any[], any[], any[]];
+  ])) as [any[], any[], any[], any[], any[], any[]];
 
   const figures = new Map<string, Figures>(ids.map((id) => [id, blank()]));
   const events = new Map<string, Event[]>(ids.map((id) => [id, []]));
@@ -80,7 +86,7 @@ async function gather(period: Period, ids: string[]) {
     const f = figures.get(String(who));
     if (!f) return;
     seen(who, e.at);
-    if (inPeriod(e.at, period)) { f[e.kind === "sent_back" ? "sentBack" : e.kind === "corrected" ? "corrections" : e.kind]++; events.get(String(who))!.push(e); }
+    if (inPeriod(e.at, period)) { if (e.kind !== "bonus") f[e.kind === "sent_back" ? "sentBack" : e.kind === "corrected" ? "corrections" : e.kind]++; events.get(String(who))!.push(e); }
   };
   for (const c of calls) {
     const base = { studentId: text(c.student_id), student: text(c.student_name), code: text(c.student_code), cs: text(c.cs_name), callAt: c.call_at ?? null };
@@ -114,6 +120,21 @@ async function gather(period: Period, ids: string[]) {
     });
   }
   const usd = (n: unknown) => `$${(Number(n) || 0).toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
+  const money = (n: unknown, currency: unknown) => (!currency || currency === "USD" ? usd(n) : `${text(currency)} ${(Number(n) || 0).toLocaleString("en-US", { maximumFractionDigits: 2 })}`);
+  for (const t of raised) {
+    const status: BonusStatus = t.status === "APPROVED" ? "approved" : t.status === "REJECTED" ? "rejected" : "pending";
+    const at = text(t.requested_at), f = figures.get(String(t.requested_by_id));
+    if (f && inPeriod(at, period)) {
+      f.bonus.raised++;
+      f.bonus[status]++;
+      f.bonus.usd = Math.round((f.bonus.usd + (Number(t.amount_usd) || 0)) * 100) / 100;
+    }
+    add(t.requested_by_id, {
+      id: String(t._id), kind: "bonus", at, status, studentId: text(t.student_id), student: text(t.student_name), code: text(t.student_code), cs: text(t.primary_mentor_name), callAt: null,
+      detail: [money(t.amount_original ?? t.amount_usd, t.amount_currency), t.bonus_part === "first_half" ? "first half" : "", text(t.sales_close?.course), t.mt5_login ? `MT5 ${text(t.mt5_login)}` : ""].filter(Boolean).join(" · "),
+      note: [t.amount_typed ? `Amount typed; ${money(t.amount_typed.promised, t.amount_typed.currency)} was promised` : "", status === "rejected" ? text(t.rejection_reason) : ""].filter(Boolean).join(" · "),
+    });
+  }
   for (const t of bonuses) add(t.approved_by_id, {
     id: String(t._id), kind: t.status === "APPROVED" ? "approved" : "rejected", at: text(t.approved_at), studentId: text(t.student_id), student: text(t.student_name), code: "",
     cs: text(t.primary_mentor_name), callAt: null, note: t.status === "REJECTED" ? text(t.rejection_reason) : "",
