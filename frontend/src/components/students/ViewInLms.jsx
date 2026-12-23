@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { toast } from 'sonner';
+import { stoppedInDemo } from '@/lib/demo';
 import { base44 } from '@/api/base44Client';
 import { Button } from '@/components/ui/button';
 import { ExternalLink, Loader2, LogIn, PenLine } from 'lucide-react';
@@ -38,6 +39,7 @@ export function ViewInLmsButton({ studentId, email, name, label, className, size
   const [busy, setBusy] = useState(false);
   const write = mode === 'write';
   const open = async () => {
+    if (stoppedInDemo()) return;
     if (write && !window.confirm(`Act as ${name || 'the student'} in the LMS — read & write?\n\n`
       + 'You can book classes, submit work and send messages as them. Their password, email, payments and ID documents stay locked. '
       + 'Every change you make is recorded under your name. Lasts 30 minutes.')) return;

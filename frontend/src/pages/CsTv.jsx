@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import CsTvBoard from '@/components/cstv/CsTvBoard';
+import { apiUrl } from '@/api/base44Client';
+import { inDemo } from '@/lib/demo';
 import { setOwnVoice } from '@/components/cstv/saleAnnouncement';
 
 /* ────────────────────────────────────────────────────────────────────────────
@@ -11,7 +13,6 @@ import { setOwnVoice } from '@/components/cstv/saleAnnouncement';
    backend functions/csTv.ts (GET /api/public/cs-tv).
 ──────────────────────────────────────────────────────────────────────────── */
 
-const API = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 const ROT_KEY = 'cs_tv_rotate';
 // The office TVs' photos and videos (2026-11-02) come from the Root portal: its overlay plays the ones a root admin
 // chose for this TV, then the board for its minute, and again. Nothing chosen, or Root unreachable: the board as before.
@@ -31,6 +32,7 @@ export default function CsTv() {
   useEffect(() => { document.title = `CS TV — ${location === 'bangalore' ? 'Bangalore' : 'Dubai'}`; }, [location]);
   // Root's photos and videos for this TV (cs-dubai / cs-bangalore), turned with the board.
   useEffect(() => {
+    if (inDemo()) return; // real photos and videos, not for the demo
     const s = document.createElement('script');
     s.async = true;
     s.src = `${ROOT_API}/api/v1/public/tv/overlay.js?screen=cs-${location}`;
@@ -41,8 +43,8 @@ export default function CsTv() {
   useEffect(() => {
     const idOf = (sale) => encodeURIComponent(sale.test ? 'test' : sale.id);
     setOwnVoice(
-      (sale) => `${API}/api/public/cs-tv/voice?location=${location}&id=${idOf(sale)}`,
-      (sale) => `${API}/api/public/cs-tv/voice-plan?location=${location}&id=${idOf(sale)}`,
+      (sale) => apiUrl(`/api/public/cs-tv/voice?location=${location}&id=${idOf(sale)}`),
+      (sale) => apiUrl(`/api/public/cs-tv/voice-plan?location=${location}&id=${idOf(sale)}`),
     );
     return () => setOwnVoice(null);
   }, [location]);
@@ -59,7 +61,7 @@ export default function CsTv() {
   }, [turn]);
 
   const fetcher = useCallback(async () => {
-    const res = await fetch(`${API}/api/public/cs-tv?location=${location}`, { cache: 'no-store' });
+    const res = await fetch(apiUrl(`/api/public/cs-tv?location=${location}`), { cache: 'no-store' });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(body?.error || body?.message || `The board answered ${res.status}`);
     return body;
@@ -72,6 +74,7 @@ export default function CsTv() {
       <div style={frame}>
         <CsTvBoard fetcher={fetcher} location={location} rotate={rotate} onRotate={turn} />
       </div>
+      {inDemo() && <p className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full bg-amber-400 px-3 py-0.5 text-xs font-semibold text-black">Demo: everything here is made up</p>}
     </div>
   );
 }

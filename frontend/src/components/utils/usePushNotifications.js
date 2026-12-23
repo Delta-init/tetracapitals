@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { base44 } from '@/api/base44Client';
+import { inDemo } from '@/lib/demo';
 
 /* ────────────────────────────────────────────────────────────────────────────
    Notifications on this phone or computer (Web Push), as in the Sales CRM:
@@ -11,7 +12,8 @@ import { base44 } from '@/api/base44Client';
 ──────────────────────────────────────────────────────────────────────────── */
 
 const call = async (name, body = {}) => (await base44.functions.invoke(name, body)).data;
-const supported = () => typeof window !== 'undefined' && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+// Not in the demo: its notifications stay in the bell.
+const supported = () => !inDemo() && typeof window !== 'undefined' && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 
 /** The server's public key as the browser wants it. */
 function keyBytes(base64) {

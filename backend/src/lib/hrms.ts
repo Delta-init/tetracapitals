@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { config } from "../config";
+import { isDemoChild } from "../demo/child";
 
 /* ────────────────────────────────────────────────────────────────────────────
    The HRMS's signed directory (/api/v1/integrations/…), as the Root portal
@@ -10,10 +11,12 @@ import { config } from "../config";
 
 const TIMEOUT_MS = 15_000;
 
-export const hrmsConfigured = (): boolean => !!(config.hrms.apiUrl && config.hrms.clientId && config.hrms.integrationSecret);
+export const hrmsConfigured = (): boolean => isDemoChild() || !!(config.hrms.apiUrl && config.hrms.clientId && config.hrms.integrationSecret);
 
 /** One signed GET; the answer's `data`. Throws with a sentence fit to show. */
 export async function hrmsGet<T>(path: string, query: Record<string, string>): Promise<T> {
+  // The demo has no HRMS: its own made-up answers stand in for one (demo/others.ts).
+  if (isDemoChild()) return (await import("../demo/others")).demoHrms(path, query) as Promise<T>;
   // Signed as fetched: the path with its query, built once.
   const signedPath = `/api/v1/integrations${path}?${new URLSearchParams(query).toString()}`;
   const timestamp = String(Date.now());
@@ -50,6 +53,7 @@ export class HrmsAnswerError extends Error {
  * signature a 502 (never a 401, which the portal would read as the person's own session ending).
  */
 export async function hrmsGetAnswered<T>(path: string, query: Record<string, string>, timeoutMs = TIMEOUT_MS): Promise<T> {
+  if (isDemoChild()) return (await import("../demo/others")).demoHrms(path, query) as Promise<T>;
   const signedPath = `/api/v1/integrations${path}?${new URLSearchParams(query).toString()}`;
   const timestamp = String(Date.now());
   const nonce = randomBytes(16).toString("hex");
@@ -75,6 +79,7 @@ export async function hrmsGetAnswered<T>(path: string, query: Record<string, str
 
 /** One signed POST with a JSON body; the answer's `data`. (The signature covers sha256 of the body.) */
 export async function hrmsPost<T>(path: string, payload: unknown): Promise<T> {
+  if (isDemoChild()) return (await import("../demo/others")).demoHrms(path, (payload ?? {}) as Record<string, unknown>) as Promise<T>;
   const signedPath = `/api/v1/integrations${path}`;
   const raw = JSON.stringify(payload ?? {});
   const timestamp = String(Date.now());

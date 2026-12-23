@@ -4,6 +4,7 @@ import { config } from "./config";
 import { json, notFound, corsPreflight } from "./lib/response";
 import { handleRegister, handleLogin, handleMe, handleChangePassword } from "./auth/routes";
 import { handleSso } from "./auth/sso";
+import { DEMO_PREFIX, demoDoor } from "./demo/inside";
 import { handlePortalService } from "./portal/service";
 import { handleFinanceStudents } from "./finance/students";
 import { handleFinanceStudentLookup } from "./finance/studentLookup";
@@ -64,6 +65,9 @@ export async function route(req: Request): Promise<Response> {
   if (req.method === "OPTIONS") return corsPreflight();
   const url = new URL(req.url);
   const path = url.pathname;
+
+  // The demo (demo/inside.ts): handed whole to its own copy of this server, on made-up data.
+  if (path.startsWith(`${DEMO_PREFIX}/`)) return demoDoor(req);
 
   if (path === "/health") return json({ ok: true, time: new Date().toISOString() });
 

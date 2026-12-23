@@ -1,3 +1,6 @@
+import { isDemoChild } from "./demo/child"; // first: in the demo's own process it closes every way out
+import { demoEntry, stopDemo } from "./demo/inside";
+import { demoRoute } from "./demo/session";
 import { config } from "./config";
 import { connectDb, ensureIndexes, closeDb } from "./db";
 import { route } from "./router";
@@ -35,12 +38,17 @@ async function main() {
   // The MT5 Desk (calls new students for their MT5 account, sees nothing else) — locked down like the Sales role.
   await ensureMt5DeskRole();
   console.log(`[student-tracker] MongoDB connected: ${config.mongoDb}`);
+  // The demo's own copy of this server (demo/inside.ts): made-up data, this machine alone, and none of the workers below.
+  const demo = isDemoChild();
+  if (demo) await (await import("./demo/seed")).seedDemo();
+  else demoEntry(import.meta.path);
 
   const server = Bun.serve({
     port: config.port,
+    ...(demo ? { hostname: "127.0.0.1" } : {}),
     async fetch(req) {
       try {
-        return await route(req);
+        return await (demo ? demoRoute(req, route) : route(req));
       } catch (err) {
         console.error("[handler error]", err);
         const msg = err instanceof Error ? err.message : "Internal server error";
@@ -49,6 +57,7 @@ async function main() {
     },
   });
   console.log(`[student-tracker] API listening on http://localhost:${server.port}`);
+  if (demo) return;
   // New deposit requests to Delta finance for approval, retried until it has them.
   startFinanceFundingWorker();
   // Students held by a CS with no approved deposit for 90 days move team (off until switched on).
@@ -98,6 +107,7 @@ async function main() {
 
 const shutdown = async (signal: string) => {
   console.log(`\n[student-tracker] ${signal} received, shutting down...`);
+  stopDemo();
   await closeDb();
   process.exit(0);
 };

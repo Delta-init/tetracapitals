@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
+import { stoppedInDemo } from '@/lib/demo';
 import { base44 } from '@/api/base44Client';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -423,7 +424,7 @@ export function CallButton({ student, followup = null, variant = 'button', class
       onClick={(e) => {
         e.stopPropagation();
         if (flow) flow.chooseCall(who, followup, info);
-        else window.location.href = `tel:${info.dial}`;
+        else if (!stoppedInDemo()) window.location.href = `tel:${info.dial}`;
       }}
       title={`Call ${info.dial}${info.note ? ` — ${info.note}` : ''}`}
       className={`inline-flex flex-shrink-0 items-center rounded-lg text-xs font-semibold transition-colors ${variant === 'icon'

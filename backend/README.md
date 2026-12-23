@@ -88,7 +88,7 @@ and `/health`.
 
 | Method | Path                          | Body / Notes |
 |--------|-------------------------------|--------------|
-| POST   | `/api/auth/register`          | `{ email, password, full_name, app_role?, commission_rate?, upline_commission_percentage? }`. First registered user is auto-promoted to `super_admin`. |
+| POST   | `/api/auth/register`          | `{ email, password, full_name, commission_rate?, upline_commission_percentage? }`. Only on an empty portal: makes its first account, a `super_admin`. After that it answers 403. |
 | POST   | `/api/auth/login`             | `{ email, password }` → `{ token, user }` |
 | GET    | `/api/auth/me`                | Returns the authenticated user |
 | POST   | `/api/auth/change-password`   | `{ current_password, new_password }` |
@@ -195,6 +195,26 @@ Bun's own `setInterval`, etc.):
 */30 * * * * POST /api/functions/autoCloseResolvedTickets
 0 6 1 1,4,7,10 *  POST /api/functions/generateQuarterlyLedgers  # 1st of each quarter
 ```
+
+## The demo inside (`src/demo/`)
+
+Somebody in Root's demo who opens the CS Portal gets the real app, signed in as a made-up `super_admin`, on made-up
+data only. Root opens `<APP_URL>/sso?demo=1&token=…` with a one-time pass signed from the secret it shares with this
+server (`ROOT_ERP_SECRET`); the first valid pass starts the demo.
+
+- **A second copy of this server** (`inside.ts`), started by it on 127.0.0.1 with its own throwaway `mongod`, a short
+  list of settings and none of the live ones, no workers and no way of calling out (`child.ts`). It stops after a quiet
+  while and dies with the server. The site reaches it only through `/api/in-demo/…`; there `/api/v1`, password sign-in,
+  registering and the links in emails answer 404. The live server refuses its sign-ins and it refuses live ones.
+- **The data** (`people.ts`, `seed.ts`) is laid out around today, with fixed ids so a sign-in outlives a restart. The
+  LMS (`lms.ts`), HRMS and Root's mentor KPIs (`others.ts`) are made-up answers inside it. A new collection or a new
+  call to another system needs a line there, or its page is empty in the demo.
+- **Visitors may change anything** except the demo admin's own account, role and password (`session.ts`).
+- On the site, `frontend/src/lib/demo.js` sends every call to the demo when the sign-in says so: build addresses with
+  `apiUrl()`, never from `VITE_API_URL` directly.
+- `DEMO_INSIDE=off` turns it off; nothing new has to be set. A host without `mongod` on its PATH downloads MongoDB's
+  once into `~/.cache/mongodb-binaries`.
+- `./test-demo.sh` checks all of it on local ports (needs `mongod` on the PATH).
 
 ## Production checklist
 

@@ -3,6 +3,8 @@ import { config } from "../config";
 import { json, error } from "../lib/response";
 import { serialize } from "../lib/id";
 import { signJwt } from "./jwt";
+import { isDemoChild } from "../demo/child";
+import { demoSignIn } from "../demo/session";
 
 /**
  * POST /api/auth/sso   { token }
@@ -19,6 +21,7 @@ import { signJwt } from "./jwt";
  * here, or from the portal's Users page.
  */
 export async function handleSso(req: Request): Promise<Response> {
+  if (isDemoChild()) return demoSignIn(String(((await req.json().catch(() => null)) as { token?: unknown } | null)?.token ?? ""));
   // Unset means unavailable, never a default host: falling back to localhost
   // would mean asking whatever happens to listen there to vouch for the token.
   const portal = config.rootErpApiUrl.trim().replace(/\/+$/, "");

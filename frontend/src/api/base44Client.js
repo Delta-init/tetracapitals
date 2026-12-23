@@ -14,6 +14,8 @@
  * localStorage under "st_token". All subsequent calls include `Authorization: Bearer <token>`.
  */
 
+import { DEMO_BASE, demoBase, inDemo, isDemoToken } from "@/lib/demo";
+
 // Resolve the backend URL.
 //   - If VITE_API_URL is set (e.g. a real deployed API), use it verbatim.
 //   - Otherwise use "" (same origin). All API paths start with "/api/", and the
@@ -25,13 +27,15 @@ const API_URL = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
 const TOKEN_KEY = "st_token";
 
 /** A backend path as a full address, for what the browser loads by itself (an <audio> src) rather than through api(). */
-export const apiUrl = (path) => `${API_URL}${path}`;
+export const apiUrl = (path) => `${API_URL}${demoBase()}${path}`;
 const IMPERSONATION_KEY = "impersonated_user";   // keep in sync with ImpersonationContext.jsx
 
 function getToken() {
   try { return localStorage.getItem(TOKEN_KEY); } catch { return null; }
 }
 function setToken(t) {
+  // Between the live portal and the demo: whoever was being viewed as is not there.
+  if (t && isDemoToken(t) !== inDemo()) { try { sessionStorage.removeItem(IMPERSONATION_KEY); } catch {} }
   try { t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY); } catch {}
 }
 
@@ -58,12 +62,25 @@ function getImpersonationId() {
 let impersonationHeaderConfirmedOk = false;
 let warnedAboutImpersonationFallback = false;
 
-async function rawFetch(path, headers, method, body, isForm) {
-  return fetch(`${API_URL}${path}`, {
-    method,
-    headers,
-    body: isForm ? body : body !== undefined ? JSON.stringify(body) : undefined,
-  });
+async function rawFetch(path, headers, method, body, isForm, base = demoBase()) {
+  for (let tries = base ? 20 : 0; ; tries--) {
+    const res = await fetch(`${API_URL}${base}${path}`, {
+      method,
+      headers,
+      body: isForm ? body : body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    // The first visitor of the day waits for the demo to start.
+    if (res.status !== 503 || tries <= 0 || !(await res.clone().json().catch(() => null))?.demo_starting) return res;
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+}
+
+/** Signing in: to the live portal or the demo as named, whichever sign-in this browser still holds. */
+async function signIn(path, body, demoPass) {
+  const headers = { "Content-Type": "application/json", ...(demoPass ? { Authorization: `Bearer ${demoPass}` } : {}) };
+  const out = await readAnswer(await rawFetch(path, headers, "POST", body, false, demoPass ? DEMO_BASE : ""));
+  if (out?.token) setToken(out.token);
+  return out;
 }
 
 async function api(path, { method = "GET", body, isForm = false } = {}) {
@@ -103,6 +120,10 @@ async function api(path, { method = "GET", body, isForm = false } = {}) {
     }
   }
 
+  return readAnswer(res);
+}
+
+async function readAnswer(res) {
   const ct = res.headers.get("content-type") || "";
   const payload = ct.includes("application/json") ? await res.json().catch(() => null) : await res.text();
   if (!res.ok) {
@@ -122,7 +143,7 @@ export async function apiBlob(path) {
   const headers = {};
   const token = getToken();
   if (token) headers["Authorization"] = `Bearer ${token}`;
-  const res = await fetch(`${API_URL}${path}`, { headers });
+  const res = await rawFetch(path, headers, "GET");
   if (!res.ok) {
     const payload = await res.json().catch(() => null);
     const err = new Error((payload && payload.error) || `HTTP ${res.status}`);
@@ -176,22 +197,12 @@ const entitiesProxy = new Proxy({}, {
 
 const auth = {
   me: () => api("/api/auth/me"),
-  login: async ({ email, password }) => {
-    const out = await api("/api/auth/login", { method: "POST", body: { email, password } });
-    if (out?.token) setToken(out.token);
-    return out;
-  },
-  register: async (data) => {
-    const out = await api("/api/auth/register", { method: "POST", body: data });
-    if (out?.token) setToken(out.token);
-    return out;
-  },
+  login: ({ email, password }) => signIn("/api/auth/login", { email, password }),
+  register: (data) => signIn("/api/auth/register", data),
   // Signing in from the Root portal: trade its one-time token for a session.
-  ssoLogin: async (token) => {
-    const out = await api("/api/auth/sso", { method: "POST", body: { token } });
-    if (out?.token) setToken(out.token);
-    return out;
-  },
+  ssoLogin: (token) => signIn("/api/auth/sso", { token }),
+  // …and from Root's demo: its pass opens the demo, never the live portal (lib/demo.js).
+  demoLogin: (pass) => signIn("/api/auth/sso", { token: pass }, pass),
   logout: (redirectTo) => {
     setToken(null);
     // Drop any active impersonation so the next session doesn't ship

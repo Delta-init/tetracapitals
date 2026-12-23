@@ -1,3 +1,4 @@
+import { isDemoChild } from "../demo/child";
 import { json, error, forbidden } from "../lib/response";
 import type { AuthUser } from "../auth/middleware";
 import { config } from "../config";
@@ -28,6 +29,8 @@ class RootRefused extends Error {
 }
 
 async function callRoot<T>(path: string, init: { method?: "GET" | "POST"; body?: unknown } = {}): Promise<T> {
+  // The demo has no Root: made-up figures stand in (demo/others.ts).
+  if (isDemoChild()) return (await import("../demo/others")).demoKpis(path, init.body) as Promise<T>;
   const base = config.rootErpApiUrl.trim().replace(/\/+$/, "");
   if (!base || !config.rootErpSecret) throw new RootRefused("The Root portal link isn't configured on this server", 503);
   let res: Response;

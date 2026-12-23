@@ -1,4 +1,5 @@
 import { config } from "../config";
+import { isDemoChild } from "../demo/child";
 
 /* ────────────────────────────────────────────────────────────────────────────
    The Delta LMS's service API (/api/v1/service/…), as the Sales CRM and the
@@ -9,7 +10,7 @@ import { config } from "../config";
 
 const TIMEOUT_MS = 15_000;
 
-export const lmsConfigured = (): boolean => !!(config.lms.apiUrl && config.lms.serviceSecret);
+export const lmsConfigured = (): boolean => isDemoChild() || !!(config.lms.apiUrl && config.lms.serviceSecret);
 
 export class LmsError extends Error {
   constructor(message: string, public status: number) {
@@ -21,6 +22,8 @@ export async function callLms<T>(
   path: string,
   init: { method?: "GET" | "POST" | "PATCH"; body?: unknown; query?: Record<string, string | undefined>; verb?: string } = {},
 ): Promise<T> {
+  // The demo has no LMS: its own made-up answers stand in for one (demo/lms.ts).
+  if (isDemoChild()) return (await import("../demo/lms")).demoLms(path, init) as Promise<T>;
   if (!lmsConfigured()) {
     throw new LmsError("The mentor calendar is not set up on this server — LMS_API_URL and LMS_SERVICE_SECRET", 503);
   }

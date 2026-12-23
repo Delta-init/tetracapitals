@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
+import { inDemo } from '@/lib/demo';
 import { base44 } from '@/api/base44Client';
 import { PageTitle } from '@/components/common/PageHeader';
 import { Card, CardContent } from '@/components/ui/card';
@@ -243,7 +244,7 @@ export default function WhatsApp() {
         </p>
       </div>
 
-      {!st?.enabled && <Card><CardContent className="p-4 text-sm text-amber-800">WhatsApp is switched off on this server.</CardContent></Card>}
+      {!st?.enabled && <Card><CardContent className="p-4 text-sm text-amber-800">{inDemo() ? 'No phone is linked in the demo, so nothing is sent. The chats below are made up.' : 'WhatsApp is switched off on this server.'}</CardContent></Card>}
       {st?.enabled && st?.can_link && <LinkPanel me={st.me} onChanged={refresh} />}
 
       {owners.length > 0 && (

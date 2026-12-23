@@ -1,5 +1,6 @@
 import { SignJWT, jwtVerify } from "jose";
 import { config } from "../config";
+import { isDemoChild } from "../demo/child";
 
 const secret = new TextEncoder().encode(config.jwtSecret);
 
@@ -11,7 +12,8 @@ export interface JwtClaims {
 }
 
 export async function signJwt(claims: JwtClaims): Promise<string> {
-  return new SignJWT({ ...claims })
+  // The website sends a demo sign-in's calls to the demo (frontend lib/demo.js).
+  return new SignJWT({ ...claims, ...(isDemoChild() ? { demo: true } : {}) })
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
     .setExpirationTime(config.jwtExpiresIn)

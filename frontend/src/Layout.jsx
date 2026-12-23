@@ -7,6 +7,8 @@ import { base44 } from '@/api/base44Client';
 import { Menu, X, LogOut, PanelLeftClose, PanelLeftOpen, ShieldAlert, ChevronDown, Gem, ExternalLink } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import ImpersonationBanner from './components/utils/ImpersonationBanner';
+import DemoNotice from './components/DemoNotice';
+import { inDemo } from '@/lib/demo';
 import NotificationBell from './components/utils/NotificationBell';
 import { getEffectiveUser } from './components/utils/ImpersonationContext';
 import { displayCurrency, setDisplayCurrency, setUsdPerInr, USD_PER_INR } from './components/utils/displayCurrency';
@@ -593,6 +595,7 @@ export default function Layout({ children, currentPageName }) {
 
       {/* Main column */}
       <div className="flex min-h-screen min-w-0 flex-col transition-[padding] duration-300 ease-out md:pl-[var(--sidebar-w)]">
+        <DemoNotice />
         <ImpersonationBanner />
 
         {/* Top bar */}
@@ -676,12 +679,13 @@ export default function Layout({ children, currentPageName }) {
             </CallFlowProvider>
             {/* How a student meeting went — the mentor's form, open until it is filled */}
             {currentUser?.id && <MeetingOutcomeGate />}
+            {/* In the demo none of the windows below opens by itself: four at once would hide the portal. Their pages have it all. */}
             {/* 10 minutes into a student meeting, its CS says what became of it (2026-11-09) */}
-            {currentUser?.id && <MeetingStatusGate />}
+            {currentUser?.id && !inDemo() && <MeetingStatusGate />}
             {/* Mentors and Chiefs: today's LMS classes and meetings, the first time the portal is opened each day (2026-10-28) */}
-            {currentUser?.id && <TodaySchedulePopup currentUser={currentUser} />}
-            {currentUser?.id && <LiveNotJoinedPopup currentUser={currentUser} />}
-            {currentUser?.id && <MeetingRequestPopup currentUser={currentUser} />}
+            {currentUser?.id && !inDemo() && <TodaySchedulePopup currentUser={currentUser} />}
+            {currentUser?.id && !inDemo() && <LiveNotJoinedPopup currentUser={currentUser} />}
+            {currentUser?.id && !inDemo() && <MeetingRequestPopup currentUser={currentUser} />}
           </motion.div>
         </main>
       </div>
