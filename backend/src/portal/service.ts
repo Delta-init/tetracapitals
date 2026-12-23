@@ -11,6 +11,7 @@ import { rangeOf, type ReportCtx } from "../functions/reports";
 import { loadTeams } from "../students/teams";
 import { studentWorkflow, studentWorkflowStudents, isWorkflowBox } from "../students/studentWorkflow";
 import { csOverview, csDetail, type Period } from "./csOverview";
+import { mt5DeskOverview, mt5DeskPerson } from "./mt5Desk";
 import { CallFilterError, callsForPortal, recordingLinkForPortal } from "./calls";
 import { instructorInLocation, mentorReport, mentorReportDates, mentorReportDetail } from "../functions/mentorReport";
 import { LOCATIONS, type Location } from "../lib/location";
@@ -285,8 +286,11 @@ export async function handlePortalService(req: Request, path: string): Promise<R
 
   /* GET /cs-overview[?from&to] and /cs-overview/:userId — each CS's students, deposits, commission and what waits
      on them (portal/csOverview.ts). from/to are instants bounding deposits and commission. */
+  /* GET /mt5-desk[?from&to] and /mt5-desk/:userId — the MT5 Desk's people and what each did (portal/mt5Desk.ts,
+     2026-12-23), the period as for the CSs. */
   const csMatch = path.match(/^\/cs-overview(?:\/([0-9a-f]{24}))?$/i);
-  if (csMatch && req.method === "GET") {
+  const deskMatch = path.match(/^\/mt5-desk(?:\/([0-9a-f]{24}))?$/i);
+  if ((csMatch || deskMatch) && req.method === "GET") {
     const period: Period = {};
     for (const k of ["from", "to"] as const) {
       const v = url.searchParams.get(k);
@@ -296,8 +300,9 @@ export async function handlePortalService(req: Request, path: string): Promise<R
       period[k] = new Date(t).toISOString();
     }
     if (period.from && period.to && period.from > period.to) return refuse(400, "VALIDATION_ERROR", "'from' is after 'to'");
-    if (!csMatch[1]) return ok(await csOverview(period));
-    const detail = await csDetail(csMatch[1], period);
+    const id = (csMatch ?? deskMatch)![1]?.toLowerCase();
+    if (!id) return ok(deskMatch ? await mt5DeskOverview(period) : await csOverview(period));
+    const detail = deskMatch ? await mt5DeskPerson(id, period) : await csDetail(id, period);
     return detail ? ok(detail) : refuse(404, "NOT_FOUND", "No such person here");
   }
 
