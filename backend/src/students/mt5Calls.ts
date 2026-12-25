@@ -160,7 +160,7 @@ export class Mt5CallError extends Error {
 }
 
 /** Book (or book again) a student's MT5 call. The open one, if any, is replaced. */
-export async function bookMt5Call(user: AuthUser, b: { studentId: string; at: string; deskId: string; note?: string }): Promise<Mt5CallRow> {
+export async function bookMt5Call(user: AuthUser, b: { studentId: string; at: string; deskId: string; note?: string }, opts: { quiet?: boolean } = {}): Promise<Mt5CallRow> {
   const reach = await bookingReach(user);
   if (reach && !reach.length) throw new Mt5CallError("The MT5 Desk doesn't book calls — the student's CS does", 403);
   const oid = toObjectId(b.studentId);
@@ -191,7 +191,8 @@ export async function bookMt5Call(user: AuthUser, b: { studentId: string; at: st
     reminder: {}, created_date: now, updated_date: now,
   };
   const r = await col(CALLS).insertOne(doc as any);
-  await notify([doc.desk_id], {
+  // Booked many at once (bookNeedsCallTimetable): one message for the lot instead.
+  if (!opts.quiet) await notify([doc.desk_id], {
     type: "mt5_call_booked", title: `MT5 call booked: ${doc.student_name}`,
     body: `${dubaiTime(doc.call_at)} (Dubai) · booked by ${doc.booked_by_name}${doc.note ? ` · ${doc.note}` : ""}`.slice(0, 300),
     link: "/Mt5Calls",

@@ -10,6 +10,8 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { createPageUrl } from '@/utils';
 import { BookMt5CallDialog, Mt5OutcomeDialog, Mt5EditDialog, Mt5BonusDialog, MT5_DESK_ROLE, SEND_BACK, dubai, mt5Fn } from '@/components/students/mt5Calls';
+import { Mt5TimetableDialog } from '@/components/students/mt5Timetable';
+import { isAdminRole } from '@/components/utils/roles';
 
 /* ────────────────────────────────────────────────────────────────────────────
    MT5 calls (the user, 2026-12-13; backend students/mt5Calls.ts).
@@ -214,6 +216,7 @@ function NeedsMt5() {
 export default function Mt5Calls() {
   const [me, setMe] = useState(null);
   const [view, setView] = useState('needs');
+  const [timetable, setTimetable] = useState(false);
   useEffect(() => { base44.auth.me().then(setMe).catch(() => setMe(null)); }, []);
   if (!me) return <div className="p-6"><Skeleton className="h-40 w-full" /></div>;
   // On the desk: the MT5 Desk role, or Broker Admin + MT5 Desk (2026-12-16), who signs in as a broker admin.
@@ -224,10 +227,17 @@ export default function Mt5Calls() {
       <PageHeader title={desk ? 'My MT5 calls' : 'MT5 calls'} description={desk ? 'Call each student at the booked time and fill in their MT5 account.' : 'Book a call with the MT5 Desk for every new student with no MT5 account yet.'} />
       {desk ? <CallsTable desk /> : (
         <>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button size="sm" variant={view === 'needs' ? 'default' : 'outline'} onClick={() => setView('needs')}>Needs MT5</Button>
             <Button size="sm" variant={view === 'calls' ? 'default' : 'outline'} onClick={() => setView('calls')}>Booked calls</Button>
+            {/* The Needs-a-call students on the desk's day, in one go (2026-12-25): admins and CS Managers */}
+            {(isAdminRole(me.app_role) || me.app_role === 'cs_manager') && (
+              <Button size="sm" variant="outline" className="ml-auto" onClick={() => setTimetable(true)}>
+                <CalendarClock className="mr-1 h-3.5 w-3.5" />Book Needs-a-call students
+              </Button>
+            )}
           </div>
+          {timetable && <Mt5TimetableDialog open onOpenChange={setTimetable} />}
           {view === 'needs' ? <NeedsMt5 /> : <CallsTable desk={false} />}
         </>
       )}

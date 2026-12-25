@@ -4,6 +4,7 @@ import {
   bookMt5Call, callsOfStudent, deskPeople, listMt5Calls, needsMt5, saveMt5Outcome, editMt5Outcome, Mt5CallError, isMt5Desk,
 } from "../students/mt5Calls";
 import { mt5CallBonus, raiseMt5CallBonus, bonusAsks, bonusToRaiseOf } from "../students/mt5CallBonus";
+import { bookNeedsCallTimetable, planNeedsCallTimetable, type TimetableAsk } from "../students/mt5Timetable";
 
 /* MT5 calls (2026-12-13; students/mt5Calls.ts): the CS books, the MT5 Desk calls and fills in the account. */
 
@@ -73,6 +74,22 @@ export async function saveMt5CallOutcome(req: Request, user: AuthUser): Promise<
       throw err;
     }
   } catch (err) { return fail(err); }
+}
+
+const timetableAsk = (b: any): TimetableAsk => ({
+  day: str(b?.day, 10), start: str(b?.start, 5) || "10:00", end: str(b?.end, 5) || "19:00", minutes: Number(b?.minutes) || 10,
+  ...(b?.breakFrom || b?.breakTo ? { breakFrom: str(b?.breakFrom, 5), breakTo: str(b?.breakTo, 5) } : {}),
+});
+
+/** POST /api/functions/planMt5Timetable { day, start, end, minutes, breakFrom?, breakTo? } — the Needs-a-call students laid
+ *  out on the MT5 Desk's day (students/mt5Timetable.ts, 2026-12-25). Nothing booked. */
+export async function planMt5Timetable(req: Request, user: AuthUser): Promise<Response> {
+  try { return json(await planNeedsCallTimetable(user, timetableAsk(await body(req)))); } catch (err) { return fail(err); }
+}
+
+/** POST /api/functions/bookMt5Timetable { …the same } — books that timetable, planned again now. */
+export async function bookMt5Timetable(req: Request, user: AuthUser): Promise<Response> {
+  try { return json(await bookNeedsCallTimetable(user, timetableAsk(await body(req)))); } catch (err) { return fail(err); }
 }
 
 /** POST /api/functions/getMt5CallBonus { callId } — the student's sales-close bonus, for the desk person on the call. */

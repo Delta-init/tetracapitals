@@ -38,7 +38,7 @@ import { getLedgerBreakdown } from "./commissionLedgerBreakdown";
 import { getDashboardCsPending, getDashboardCsReport, getDashboardMentorPending } from "./dashboardPending";
 import { getMyReminders, getStudentReminders, saveReminder, setReminderDone, deleteReminder, getTeamReminders, getReminderTeamScope } from "./reminders";
 import { getStudentWorkflow, getStudentWorkflowStudents } from "./studentWorkflow";
-import { getMt5Needs, listMt5CallsFn, listMt5Desk, getStudentMt5Calls, bookMt5CallFn, saveMt5CallOutcome, editMt5CallOutcome, getMt5CallBonus, raiseMt5CallBonusFn } from "./mt5Calls";
+import { getMt5Needs, listMt5CallsFn, listMt5Desk, getStudentMt5Calls, bookMt5CallFn, saveMt5CallOutcome, editMt5CallOutcome, getMt5CallBonus, raiseMt5CallBonusFn, planMt5Timetable, bookMt5Timetable } from "./mt5Calls";
 import { isMt5Desk } from "../students/mt5Calls";
 import { setEnrolment, setStudentPriority, getLmsEnrolment, syncLmsEnrolmentNow } from "./studentEnrolment";
 import { updateStudentDetails } from "./studentDetails";
@@ -207,6 +207,9 @@ const AUTHED: Record<string, AuthedHandler> = {
   editMt5CallOutcome,
   getMt5CallBonus,
   raiseMt5CallBonus: raiseMt5CallBonusFn,
+  // The Needs-a-call students on the MT5 Desk's day, in one go (2026-12-25).
+  planMt5Timetable,
+  bookMt5Timetable,
   updateStudentDetails,
   getOnboardingDraft,
   setOnboarding,
