@@ -11,9 +11,13 @@ import { BUILTIN_MENTOR_ROLES } from "../lib/roles";
 
    A mentor's revenue is the course payments that name them as the meeting's
    mentor ("Meeting Conducted By", meeting_mentor_id): bonus requests with a
-   course payment, approved, never a sales-close credit — the same link that
-   earns them their Meeting commission. Counted in the month it was approved,
-   in AED, as the CS TV counts its payments. Beside it, the meetings they held
+   course payment, approved — the same link that earns them their Meeting
+   commission. Counted in the month it was approved, in AED, as the CS TV counts
+   its payments. And (the user, 2026-12-25: "yes add it, full amount") every
+   payment on a sales CRM's close of MSNR, DQMP, DGMP or DSLP whose meeting they
+   held — the whole amount paid, in the month it was paid, from its sales-close
+   credit (functions/salesCloseCommission.ts); a Chief's own meeting too. One
+   taken back (reversed) is not counted. Beside it, the meetings they held
    that month (from the LMS, via meetingRows — left out, not zero, when the LMS
    can't be asked).
 
@@ -82,14 +86,26 @@ export async function mentorBoard(location: Location, month?: string) {
     approved_at: { $gte: monthStart, $lt: monthEnd },
   }, { projection: { meeting_mentor_id: 1, course_payment: 1, amount_aed: 1, approved_at: 1, tags: 1 } }).sort({ approved_at: -1 }).toArray()) as any[];
 
+  // Sales closes: the credit of whoever held the meeting — the meeting mentor's, or a Chief's own (meeting_held_by_id).
+  const ids = [...row.keys()];
+  const closes = (await col("commission_credits").find({
+    sales_close: true, tx_reversed_at: { $in: [null, ""] }, recipient_id: { $in: ids }, requested_at: { $gte: monthStart, $lt: monthEnd },
+    $or: [{ position: "Meeting mentor" }, { position: "Chief Mentor", meeting_held_by_id: { $in: ids } }],
+  }, { projection: { recipient_id: 1, position: 1, meeting_held_by_id: 1, paid_aed: 1, sales_close_course: 1, requested_at: 1 } }).toArray()) as any[];
+
+  const paid = [
+    ...txs.map((t) => ({ id: String(t._id), who: String(t.meeting_mentor_id), aed: Number(t.course_payment?.paid_today_aed) || Number(t.amount_aed) || 0, product: String(t.course_payment?.product ?? (t.tags ?? [])[0] ?? ""), at: String(t.approved_at) })),
+    ...closes.filter((c) => c.position === "Meeting mentor" || String(c.meeting_held_by_id) === String(c.recipient_id))
+      .map((c) => ({ id: String(c._id), who: String(c.recipient_id), aed: Number(c.paid_aed) || 0, product: String(c.sales_close_course ?? ""), at: String(c.requested_at) })),
+  ].sort((a, b) => b.at.localeCompare(a.at));
+
   const recent: any[] = [];
-  for (const t of txs) {
-    const r = row.get(String(t.meeting_mentor_id));
+  for (const t of paid) {
+    const r = row.get(t.who);
     if (!r) continue;
-    const aed = Number(t.course_payment?.paid_today_aed) || Number(t.amount_aed) || 0;
-    r.month_aed += aed; r.payments += 1;
-    if (!past && String(t.approved_at) >= todayStart) { r.today_aed += aed; r.today_payments += 1; }
-    if (!past && recent.length < 20) recent.push({ id: String(t._id), mentor: r.name, team: r.team, aed: round(aed), product: String(t.course_payment?.product ?? (t.tags ?? [])[0] ?? ""), at: String(t.approved_at) });
+    r.month_aed += t.aed; r.payments += 1;
+    if (!past && t.at >= todayStart) { r.today_aed += t.aed; r.today_payments += 1; }
+    if (!past && recent.length < 20) recent.push({ id: t.id, mentor: r.name, team: r.team, aed: round(t.aed), product: t.product, at: t.at });
   }
 
   const meetings = await meetingsIn(shownMonth);

@@ -83,6 +83,22 @@ await db.collection("funding_transactions").insertMany([
   { ...pay(alpha, 444, todayIso), course_payment: undefined },  // not a course payment
 ] as any[]);
 
+// Sales closes (2026-12-25): the meeting mentor's credit counts the whole amount paid; a Chief's own meeting too;
+// never a Chief's 1% on someone else's meeting, a shared no-meeting 1%, loyalty, one taken back, or last month's.
+const sc = (who: ObjectId, position: string, aed: number, at: string, over: Record<string, unknown> = {}) => ({
+  sales_close: true, sales_close_key: `delta:${new ObjectId()}`, method: "bonus_with", position, recipient_id: String(who), paid_aed: aed,
+  sales_close_course: "DSLP", requested_at: at, status: "accrued", commission_usd: 1, ...over,
+});
+await db.collection("commission_credits").insertMany([
+  sc(gamma, "Meeting mentor", 6000, todayIso, { meeting_held_by_id: String(gamma) }),                    // Gamma held it: 6,000
+  sc(chiefDxb, "Chief Mentor", 6000, todayIso, { meeting_held_by_id: String(gamma) }),                  // the Chief's 1% on it: no
+  sc(chiefDxb, "Chief Mentor", 500, earlier, { meeting_held_by_id: String(chiefDxb) }),                 // the Chief's own meeting: 500
+  sc(chiefDxb, "Chief Mentor", 700, earlier, { meeting_held_by_id: null }),                             // no meeting, shared: no
+  sc(gamma, "Loyalty", 6000, todayIso),                                                                  // loyalty: no
+  sc(gamma, "Meeting mentor", 4000, earlier, { tx_reversed_at: todayIso, meeting_held_by_id: String(gamma) }), // taken back: no
+  sc(beta, "Meeting mentor", 3000, midLast, { meeting_held_by_id: String(beta) }),                       // last month
+] as any[]);
+
 const board = async (q = "") => { const r = await fetch(`${API}/api/public/mentor-tv${q}`); return { status: r.status, body: (await r.json().catch(() => ({}))) as any }; };
 const by = (b: any, name: string) => (b.mentors ?? []).find((p: any) => p.name === name);
 
@@ -93,19 +109,22 @@ check("revenue: approved course payments naming them, this month; today's apart"
 check("…not pending, a sales credit, 'no mentor', or one that is no course payment", h?.month_aed === 7250);
 check("…not last month's", l?.month_aed === 9000 && l?.payments === 1 && l?.today_aed === 0, show(l));
 check("meetings this month, by address in any case, each once, not cancelled", h?.meetings === 2 && s?.meetings === 1 && l?.meetings === 0 && r.body.meetings_available === true, show([h?.meetings, s?.meetings, l?.meetings]));
-check("ranked by revenue: Beta, Alpha, then Gamma (a meeting, no payment)", (r.body.mentors ?? []).map((m: any) => `${m.rank}:${m.name}`).join() === "1:Mentor Beta,2:Mentor Alpha,3:Mentor Gamma", show(r.body.mentors?.map((m: any) => m.name)));
-check("a mentor with nothing this month, an inactive one, a Chief with nothing: not on the board", !by(r.body, "Idle Mentor") && !by(r.body, "Gone Mentor") && !by(r.body, "Chief Dubai"));
+const c = by(r.body, "Chief Dubai");
+check("a sales close whose meeting Gamma held: the whole 6,000, today — not the loyalty, not one taken back", s?.month_aed === 6000 && s?.today_aed === 6000 && s?.payments === 1, show(s));
+check("a Chief's own meeting on a sales close: their 500 — not their 1% on Gamma's, not a shared one", c?.month_aed === 500 && c?.payments === 1 && c?.today_aed === 0, show(c));
+check("ranked by revenue: Beta, Alpha, Gamma, the Chief", (r.body.mentors ?? []).map((m: any) => `${m.rank}:${m.name}`).join() === "1:Mentor Beta,2:Mentor Alpha,3:Mentor Gamma,4:Chief Dubai", show(r.body.mentors?.map((m: any) => m.name)));
+check("a mentor with nothing this month, an inactive one: not on the board", !by(r.body, "Idle Mentor") && !by(r.body, "Gone Mentor"));
 check("Bangalore's mentor not on Dubai's", !by(r.body, "Mentor Delta"));
-check("totals", r.body.totals?.month_aed === 16250 && r.body.totals?.today_aed === 2250 && r.body.totals?.payments === 3 && r.body.totals?.meetings === 3, show(r.body.totals));
+check("totals", r.body.totals?.month_aed === 22750 && r.body.totals?.today_aed === 8250 && r.body.totals?.payments === 5 && r.body.totals?.meetings === 3, show(r.body.totals));
 check("role, team, photo slot; never an email", h?.role === "Senior Mentor" && h?.team === "Mentors Dubai" && "photo" in h && !JSON.stringify(r.body).includes("@"), show(h));
-check("the latest payments, for the pop-up: mentor, product, amount — no student", (r.body.recent ?? []).length === 3 && r.body.recent[0].mentor && r.body.recent.every((x: any) => !("student" in x)), show(r.body.recent));
+check("the latest payments, for the pop-up: mentor, product, amount — no student", (r.body.recent ?? []).length === 5 && r.body.recent.some((x: any) => x.mentor === "Mentor Gamma" && x.aed === 6000 && x.product === "DSLP") && r.body.recent[0].mentor && r.body.recent.every((x: any) => !("student" in x)), show(r.body.recent));
 check("the LMS asked for this month", lmsAsked.some((a) => a.includes(`${thisMonth}-01..`)), show(lmsAsked));
 
 r = await board("?location=bangalore");
 check("Bangalore: its own mentor", (r.body.mentors ?? []).map((m: any) => m.name).join() === "Mentor Delta" && by(r.body, "Mentor Delta")?.month_aed === 3000 && by(r.body, "Mentor Delta")?.meetings === 1, show(r.body));
 
 r = await board(`?location=dubai&month=${lastMonth}`);
-check("last month as it ended: Beta's 1,000, no today, no recent", r.body.month === lastMonth && r.body.past === true && by(r.body, "Mentor Beta")?.month_aed === 1000
+check("last month as it ended: Beta's 1,000 and their 3,000 sales close, no today, no recent", r.body.month === lastMonth && r.body.past === true && by(r.body, "Mentor Beta")?.month_aed === 4000
   && by(r.body, "Mentor Beta")?.today_aed === 0 && (r.body.recent ?? []).length === 0, show(r.body));
 r = await board(`?location=dubai&month=2099-01`);
 check("a month to come: this month instead", r.body.month === thisMonth, show(r.body.month));
