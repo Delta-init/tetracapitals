@@ -55,7 +55,7 @@ import {
   approveLmsEnrolmentRequest, rejectLmsEnrolmentRequest, viewStudentInLms, createStudentLoginLink, createClassJoinLink, sendClassJoinLink, assignLmsApplicant,
 } from "./lmsEnrolmentRequests";
 import { getSalesBonusToSend, sendSalesBonusCredit } from "./salesBonusSend";
-import { getCreditRequestOptions, raiseCreditRequest, listCreditRequests, decideCreditRequest } from "./creditRequests";
+import { getCreditRequestOptions, raiseCreditRequest, listCreditRequests, decideCreditRequest, getStudentCreditedBonuses } from "./creditRequests";
 import { getCourseCommissionSummary } from "./courseCommissionSummary";
 import { getLiveNotJoined } from "./liveNotJoined";
 import { getCsLeaderboard } from "./csLeaderboard";
@@ -261,6 +261,7 @@ const AUTHED: Record<string, AuthedHandler> = {
   raiseCreditRequest,
   listCreditRequests,
   decideCreditRequest,
+  getStudentCreditedBonuses,
   // A CS's / CS Manager's course upgradation summary on Funding Activities (courseCommissionSummary.ts)
   getCourseCommissionSummary,
   getLiveNotJoined,

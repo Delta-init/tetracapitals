@@ -142,7 +142,7 @@ export const receiptTxOf = (t) => upgradeReceiptsOf(t) || (paymentsOf(t).some(p 
 export const extraReceiptsOf = (t) => upgradeReceiptsOf(t) || (paymentsOf(t).some(p => p.receipt_url) ? null : financeReceiptsOf(t));
 
 /** Where a request came from, from the request itself — as the MT5 Approvals server says it. */
-export const sourceOf = (t) => (t.type !== 'BONUS' ? 'request' : t.bonus_credit === 'sales_close' ? 'sales_close' : t.bonus_credit === 'course_upgrade' ? 'course_upgrade' : 'request');
+export const sourceOf = (t) => (t.not_credited_row ? 'not_credited' : t.type !== 'BONUS' ? 'request' : t.bonus_credit === 'sales_close' ? 'sales_close' : t.bonus_credit === 'course_upgrade' ? 'course_upgrade' : 'request');
 
 /** A student record as MT5 Approvals' rows carry it (backend functions/bonusApprovals.ts), built from the Student entity. */
 export const studentInfoOf = (s) => (s ? {

@@ -9,6 +9,8 @@ import { MT5_LOGIN, mt5LoginOf, mt5Of, mt5Owner, keepMt5 } from "../students/mt5
 import { BONUS_APPROVERS, BONUS_APPROVER_ROLES, withFinance } from "../finance/funding";
 import { creditCommissionFor } from "./creditCommission";
 import { notify } from "../lib/notify";
+import { creditedRowsOf, pendingForCredit, recordCredited } from "../students/creditedBonus";
+import { userCanReadDoc } from "../entities/crud";
 import { csManagerReach, fundingOfIds, studentsOfIds } from "../lib/userLocation";
 
 /* ────────────────────────────────────────────────────────────────────────────
@@ -207,6 +209,26 @@ export async function decideCreditRequest(req: Request, user: AuthUser): Promise
 
   // Its bonus request, still waiting for a broker admin: approved with it — never credited twice.
   let linked: string | undefined;
+  // None named (2026-12-25): the sales-close bonus of that amount still waiting is this one; or, promised and not
+  // raised yet, it goes on record as credited — so it shows in Funding and is never credited again.
+  if (action !== "rejected" && !r.funding_tx_id) {
+    const answered = { ...r, decided };
+    const found = await pendingForCredit(answered);
+    if (found) {
+      r.funding_tx_id = String(found._id);
+      await col(COLL).updateOne({ _id: oid }, { $set: { funding_tx_id: r.funding_tx_id } });
+    } else {
+      const { raiseSalesBonusCredits, salesBonusOf } = await import("./studentFollowups");
+      const { halfOf } = await import("../students/salesBonusPaid");
+      const promised = (s: any) => salesBonusOf(s).map((b: any) => {
+        const now = b.stage === "held" ? 0 : b.stage === "half" ? halfOf(b.amount) : b.amount;
+        return { ...b, amount_usd_now: b.currency === "USD" ? now : cents(now / AED_PER_USD) };
+      });
+      const raiser = { id: String(r.raised_by_id ?? ""), email: "", full_name: String(r.raised_by_name ?? ""), app_role: r.raised_by_role } as AuthUser;
+      await recordCredited(answered, (s, invoiceId, login) => raiseSalesBonusCredits(s, login, raiser, { only: new Set([invoiceId]), via: `Raised by crediting ${raiser.full_name}'s Not credited yet request.` }), promised);
+      if ((await col(COLL).findOne({ _id: oid }, { projection: { funding_tx_id: 1 } }) as any)?.funding_tx_id) linked = "approved";
+    }
+  }
   if (action !== "rejected" && ObjectId.isValid(r.funding_tx_id)) {
     const tx: any = await col("funding_transactions").findOne({ _id: new ObjectId(r.funding_tx_id) });
     if (tx?.status !== "PENDING") linked = "decided";
@@ -240,4 +262,22 @@ export async function decideCreditRequest(req: Request, user: AuthUser): Promise
     body: `${who(user)} — ${what}`.slice(0, 300), link: "/MyFundingRequests?tab=not_credited",
   });
   return json({ ok: true, status: action, ...(linked ? { linked } : {}) });
+}
+
+/**
+ * POST /api/functions/getStudentCreditedBonuses { studentId } → { rows } — bonuses credited from a Not credited
+ * request with no approved bonus request behind them, for the student's Funding tab. Whoever may see the student.
+ */
+export async function getStudentCreditedBonuses(req: Request, user: AuthUser): Promise<Response> {
+  const body: any = await req.json().catch(() => ({}));
+  const oid = toObjectId(str(body?.studentId, 40));
+  if (!oid) return error("studentId is required", 400);
+  const student: any = await col("students").findOne({ _id: oid });
+  if (!student) return notFound();
+  if (!(await userCanReadDoc(user, "Student", student))) return forbidden();
+  // …and their funding: a row at a time, as their funding requests are read (a CS Manager's location, a role's own).
+  const people = { primary_mentor_id: student.primary_mentor_id ?? "", senior_mentor_id: student.senior_mentor_id ?? null };
+  const rows = [];
+  for (const row of await creditedRowsOf(String(oid))) if (await userCanReadDoc(user, "FundingTransaction", { ...row, ...people })) rows.push(row);
+  return json({ rows });
 }

@@ -14,6 +14,7 @@ import { MT5_LOGIN, mt5LoginOf, mt5Of, mt5Owner, keepMt5 } from "../students/mt5
 import { bonusCurrencyOf } from "../students/salesCrm";
 import { owedOf, salesBonusStageOf, halfOf } from "../students/salesBonusPaid";
 import { recordHistory } from "../students/history";
+import { settleIfCredited } from "../students/creditedBonus";
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 /** A follow-up's time, UAE: hours and minutes, 24-hour (the user, 2026-10-10 — a reminder goes before it and at it). */
@@ -104,7 +105,11 @@ export async function raiseSalesBonusCredits(
       },
       { upsert: true },
     );
-    if (res.upsertedCount) raised++;
+    if (res.upsertedCount) {
+      raised++;
+      // Credited already from a Not credited request (2026-12-25): on record as that, never credited again.
+      await settleIfCredited(student, b.invoice_id);
+    }
   }
   // A first half approved and the course since paid in full: its rest (2026-10-27).
   await settleSalesBonusHalves(student);

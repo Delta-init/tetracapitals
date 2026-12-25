@@ -48,7 +48,17 @@ function AddedBy({ txn, student }) {
   return <>{txn.initiating_mentor_name}{role && <span className="block text-xs text-gray-500">({role})</span>}</>;
 }
 
-export default function StudentFundingCard({ student, transactions = [], loading = false }) {
+export default function StudentFundingCard({ student, transactions: requests = [], loading = false }) {
+  // A bonus credited from a "Bonus not credited?" request that named no funding request: a row of its own (2026-12-25).
+  const { data: credited } = useQuery({
+    queryKey: ['student-credited-bonuses', student?.id],
+    queryFn: async () => (await base44.functions.invoke('getStudentCreditedBonuses', { studentId: student.id })).data,
+    enabled: !!student?.id,
+    retry: false,
+  });
+  const transactions = useMemo(() => (credited?.rows?.length
+    ? [...requests, ...credited.rows].sort((a, b) => String(b.requested_at || '').localeCompare(String(a.requested_at || '')))
+    : requests), [requests, credited]);
   const financeOn = useFinanceLink();
   const [status, setStatus] = useState('all');
   const [type, setType] = useState('all');
@@ -142,6 +152,7 @@ export default function StudentFundingCard({ student, transactions = [], loading
                               ? <WithAccountsBadge transaction={txn} />
                               : <Badge variant="outline" className={STATUS_STYLE[txn.status] || 'bg-gray-100 text-gray-800 border-gray-200'}>{txn.status}</Badge>}
                             <FinanceApprovalNote transaction={txn} />
+                            {txn.not_credited_row && <p className="mt-1 text-[11px] text-slate-500">From Not credited{txn.approved_by_name ? ` · ${txn.approved_by_name}` : ''}</p>}
                           </td>
                           <td className="max-w-[220px] p-3 text-sm">
                             {txn.status === 'REJECTED' && txn.rejection_reason ? <span className="font-medium text-red-600">{txn.finance_approval?.sent_back ? 'Sent back by accounts — correct it and send it again: ' : ''}{txn.rejection_reason}</span> : <span className="text-gray-400">-</span>}
