@@ -83,7 +83,7 @@ export async function settleIfCredited(student: any, invoiceId: string): Promise
     await col("credit_requests").updateOne({ _id: r._id, funding_tx_id: String(tx._id) }, { $set: { funding_tx_id: "" }, $unset: { "decided.linked": "" } });
     return false;
   }
-  await recordHistory([{ student_id: sid, at: new Date().toISOString(), type: "credit_request", by_id: d.by_id ?? "", by_name: d.by_name ?? "",
+  await recordHistory([{ student_id: sid, at: new Date().toISOString(), type: "credit_request", by_id: "", by_name: "CS Portal",
     text: `Sales-close bonus not sent to be credited again: ${note}`.slice(0, 400) } as any]);
   return true;
 }

@@ -10,6 +10,7 @@ import { BONUS_APPROVERS, BONUS_APPROVER_ROLES, withFinance } from "../finance/f
 import { creditCommissionFor } from "./creditCommission";
 import { notify } from "../lib/notify";
 import { creditedRowsOf, pendingForCredit, recordCredited } from "../students/creditedBonus";
+import { bonusHistoryOf } from "../students/bonusHistory";
 import { userCanReadDoc } from "../entities/crud";
 import { csManagerReach, fundingOfIds, studentsOfIds } from "../lib/userLocation";
 
@@ -264,6 +265,9 @@ export async function decideCreditRequest(req: Request, user: AuthUser): Promise
   return json({ ok: true, status: action, ...(linked ? { linked } : {}) });
 }
 
+/** Who a student's funding is read by, as their funding requests carry it. */
+const peopleOnFunding = (student: any) => ({ student_id: String(student._id), primary_mentor_id: student.primary_mentor_id ?? "", senior_mentor_id: student.senior_mentor_id ?? null });
+
 /**
  * POST /api/functions/getStudentCreditedBonuses { studentId } → { rows } — bonuses credited from a Not credited
  * request with no approved bonus request behind them, for the student's Funding tab. Whoever may see the student.
@@ -276,8 +280,26 @@ export async function getStudentCreditedBonuses(req: Request, user: AuthUser): P
   if (!student) return notFound();
   if (!(await userCanReadDoc(user, "Student", student))) return forbidden();
   // …and their funding: a row at a time, as their funding requests are read (a CS Manager's location, a role's own).
-  const people = { primary_mentor_id: student.primary_mentor_id ?? "", senior_mentor_id: student.senior_mentor_id ?? null };
+  const people = peopleOnFunding(student);
   const rows = [];
   for (const row of await creditedRowsOf(String(oid))) if (await userCanReadDoc(user, "FundingTransaction", { ...row, ...people })) rows.push(row);
   return json({ rows });
+}
+
+/**
+ * POST /api/functions/getStudentBonusHistory { studentId } → { events } — each step of the student's bonuses, newest
+ * first (students/bonusHistory.ts). Whoever may see the student and their funding.
+ */
+export async function getStudentBonusHistory(req: Request, user: AuthUser): Promise<Response> {
+  const body: any = await req.json().catch(() => ({}));
+  const oid = toObjectId(str(body?.studentId, 40));
+  if (!oid) return error("studentId is required", 400);
+  const student: any = await col("students").findOne({ _id: oid });
+  if (!student) return notFound();
+  if (!(await userCanReadDoc(user, "Student", student))) return forbidden();
+  // The history names no request, so it goes by the student's own people; each request by its own.
+  if (!(await userCanReadDoc(user, "FundingTransaction", peopleOnFunding(student)))) return json({ events: [] });
+  const txs = [];
+  for (const t of (await col("funding_transactions").find({ student_id: String(oid), type: "BONUS" }).toArray()) as any[]) if (await userCanReadDoc(user, "FundingTransaction", t)) txs.push(t);
+  return json({ events: await bonusHistoryOf(String(oid), txs) });
 }

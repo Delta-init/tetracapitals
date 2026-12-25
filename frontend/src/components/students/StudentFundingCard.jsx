@@ -6,11 +6,12 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Paged, TablePagination } from '@/components/common/TablePagination';
-import { GraduationCap, TrendingDown, TrendingUp, Wallet } from 'lucide-react';
+import { Gift, GraduationCap, TrendingDown, TrendingUp, Wallet } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { base44 } from '@/api/base44Client';
 import TagChips from '@/components/funding/TagChips';
-import { AmountCell, PaidCell, studentInfoOf, sourceOf } from '@/components/funding/mt5Cells';
+import BonusHistory from '@/components/students/BonusHistory';
+import { AmountCell, PaidCell, bonusUsdOf, studentInfoOf, sourceOf } from '@/components/funding/mt5Cells';
 import { useFinanceLink, WithAccountsBadge, FinanceApprovalNote } from '@/components/funding/FinanceApproval';
 import { isWithAccounts } from '@/components/utils/FundingAccessControl';
 
@@ -66,6 +67,9 @@ export default function StudentFundingCard({ student, transactions: requests = [
   const approved = (t) => t.status === 'APPROVED';
   const totalDeposits = transactions.filter(t => t.type === 'DEPOSIT' && approved(t)).reduce((s, t) => s + (t.amount_usd || 0), 0);
   const totalWithdrawals = transactions.filter(t => t.type === 'WITHDRAWAL' && approved(t)).reduce((s, t) => s + (t.amount_usd || 0), 0);
+  // Bonuses: what was approved for their MT5, and what still waits (2026-12-25) — never part of the net deposit.
+  const bonusSum = (s) => transactions.filter(t => t.type === 'BONUS' && t.status === s).reduce((sum, t) => sum + bonusUsdOf(t), 0);
+  const totalBonus = bonusSum('APPROVED'), pendingBonus = bonusSum('PENDING');
   const ofType = useMemo(() => transactions.filter(t => type === 'all' || t.type === type), [transactions, type]);
   const count = (s) => (s === 'all' ? ofType.length : ofType.filter(t => t.status === s).length);
   const rows = ofType.filter(t => status === 'all' || t.status === status);
@@ -74,17 +78,19 @@ export default function StudentFundingCard({ student, transactions: requests = [
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
         {[
           { label: 'Total Deposits', value: totalDeposits, icon: TrendingUp, tone: 'from-blue-100 to-blue-200 text-blue-900' },
           { label: 'Total Withdrawals', value: totalWithdrawals, icon: TrendingDown, tone: 'from-purple-100 to-purple-200 text-purple-900' },
           { label: 'Net Deposit', value: totalDeposits - totalWithdrawals, icon: Wallet, tone: 'from-emerald-100 to-emerald-200 text-emerald-900' },
-        ].map(({ label, value, icon: Icon, tone }) => (
+          { label: 'Total Bonus', value: totalBonus, icon: Gift, tone: 'from-rose-100 to-rose-200 text-rose-900', note: pendingBonus > 0 ? `${money(pendingBonus)} pending` : '' },
+        ].map(({ label, value, icon: Icon, tone, note }) => (
           <Card key={label} className={`border-none bg-gradient-to-br shadow-sm ${tone}`}>
             <CardContent className="flex items-center justify-between p-4">
               <div>
                 <p className="text-sm font-medium">{label}</p>
                 <p className="mt-1 text-2xl font-bold">{loading ? '…' : money(value)}</p>
+                {note && !loading && <p className="text-xs">{note}</p>}
               </div>
               <Icon className="h-7 w-7 opacity-70" />
             </CardContent>
@@ -169,6 +175,8 @@ export default function StudentFundingCard({ student, transactions: requests = [
           )}
         </CardContent>
       </Card>
+
+      <BonusHistory studentId={student?.id} version={transactions.map(t => `${t.id}:${t.status}:${t.updated_date || ''}`).join('|')} />
     </div>
   );
 }

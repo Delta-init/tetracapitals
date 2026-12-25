@@ -146,6 +146,38 @@ await pending(j); await pending(j, { sales_close: { invoice_id: "inv-2", invoice
 await credit(j, 500);
 check("two of that amount waiting on the same MT5: neither is guessed", (await txs(j)).every((x) => x.status === "PENDING"));
 
+step("The bonus history on the Funding tab");
+const hist = async (x: any, token = tCs) => (await f("getStudentBonusHistory", { studentId: x.id }, token));
+const kinds = (x: any) => (x.body.events ?? []).map((e: any) => e.kind).join(",");
+r = await hist(a);
+check("credited with no request: reported, then approved — newest first", kinds(r) === "approved,not_credited" && r.body.events[0].text.startsWith("Bonus of $500 credited in MT5"), JSON.stringify(r.body.events));
+r = await hist(b);
+check("a request approved with its credit: approved once", kinds(r).split(",").filter((k: string) => k === "approved").length === 1 && kinds(r).includes("raised"), kinds(r));
+r = await hist(i);
+check("turned down as not credited: not an approval", !kinds(r).includes("approved") && kinds(r).includes("not_credited"), kinds(r));
+r = await hist(d);
+check("raised after it was credited: closed, and approved once", kinds(r).split(",").filter((x: string) => x === "approved").length === 1 && kinds(r).split(",").filter((x: string) => x === "closed").length === 1, kinds(r));
+const k = await student([]);
+const t1 = "2026-11-01T08:00:00.000Z", t2 = "2026-11-02T08:00:00.000Z", t3 = "2026-11-03T08:00:00.000Z", t4 = "2026-11-04T08:00:00.000Z";
+const note = (type: string, at: string, text: string) => ({ student_id: k.id, type, at, text, by_name: cs.full_name });
+await db.collection("student_history").insertMany([
+  note("bonus_sent", t1, "Sales-close bonus sent for credit in MT5 1 — COURSE 1 $500"),
+  note("funding_returned", t2, "BONUS request of $500 sent back to the CS to correct the MT5 login: wrong one"),
+  note("funding_returned", t2, "DEPOSIT request of $90 sent back to the CS to correct the email: a bonus follows"),
+  note("funding_returned", t3, "BONUS request corrected and sent back for approval — MT5 1 → 2"),
+  note("funding_deleted", t3, "Cee Ess deleted a pending deposit request of 90 USD: typed twice"),
+  note("funding_deleted", t4, "Cee Ess deleted a pending bonus request of 500 USD: not needed"),
+]);
+r = await hist(k);
+check("a deleted request keeps its steps; a deposit's are not here", kinds(r) === "deleted,corrected,sent_back,raised", kinds(r));
+await pending(k, { requested_at: "2026-11-01T08:00:00.300Z", status: "REJECTED", approved_at: t4, approved_by_name: broker.full_name, rejection_reason: "Wrong account" });
+await pending(k, { bonus_credit: "", sales_close: null, status: "APPROVED", requested_at: t2, approved_at: "2026-11-05T08:00:00.000Z", transaction_id: "MB-9", amount_usd: 2000,
+  course_payment: { product: "COURSE 9", bonus_usd: 300 }, finance_approval: { state: "decided", decision: "approved", decided_at: t3, decided_by_name: "Finance" } });
+r = await hist(k);
+check("raised in both places: said once; the rejection with its reason", r.body.events.filter((e: any) => e.kind === "raised").length === 2 && r.body.events.some((e: any) => e.kind === "rejected" && /Wrong account/.test(e.text)), kinds(r));
+check("a course payment: its MT5 bonus, not the payment; finance's step too", r.body.events[0].kind === "approved" && r.body.events[0].amount_usd === 300 && r.body.events[0].transaction_id === "MB-9" && r.body.events.some((e: any) => e.kind === "passed" && e.by === "Finance"), JSON.stringify(r.body.events[0]));
+check("a CS who sees only their own students: refused", (await hist(k, tOther)).status === 403);
+
 console.log(`\n${pass}/${pass + fail} checks passed`);
 await client.close();
 process.exit(fail ? 1 : 0);
