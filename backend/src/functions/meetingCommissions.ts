@@ -37,8 +37,12 @@ export interface MeetingCommissionRow {
   course: string; paid_aed: number;
   mentor: { id: string; name: string };
   pct: number; commission_usd: number; commission_aed: number; status: string;
-  /** The meeting it came from — linked on the request, or found on the Mentor Calendar — or null (not booked there). */
-  meeting: { id: string; starts_at: string; title: string; stage: string; how: "linked" | "calendar" } | null;
+  /** The meeting it came from — linked on the request, or found on the Mentor Calendar, or named on a sales CRM's close — or null. */
+  meeting: { id: string; starts_at: string; title: string; stage: string; how: "linked" | "calendar" | "crm" } | null;
+  /** "Meeting mentor", or "Chief Mentor" on a sales close (2026-12-25). */
+  position: string;
+  /** A sales CRM's close (functions/salesCloseCommission.ts): which CRM; null for a CS's course payment. */
+  sales_close: { crm: string; crm_name: string; no_meeting: boolean } | null;
 }
 
 /**
@@ -55,7 +59,11 @@ export async function getMeetingCommissions(req: Request, user: AuthUser): Promi
   if (Date.parse(to) - Date.parse(from) > 400 * 86_400_000) return error("At most about a year at a time", 400);
   const since = new Date(Date.parse(`${from}T00:00:00+04:00`)).toISOString();
   const until = new Date(Date.parse(`${to}T00:00:00+04:00`) + 86_400_000).toISOString();
-  const inDays: Record<string, unknown> = { position: "Meeting mentor", requested_at: { $gte: since, $lt: until } };
+  // A CS's course payment's Meeting mentor credits; and a sales close's, its meeting mentor and Chiefs (2026-12-25).
+  const inDays: Record<string, unknown> = {
+    $or: [{ position: "Meeting mentor" }, { sales_close: true, position: { $in: ["Meeting mentor", "Chief Mentor"] } }],
+    requested_at: { $gte: since, $lt: until },
+  };
   if (reach) inDays.recipient_id = { $in: [...reach] };
 
   // The mentor filter's list: whoever has some in these days.
@@ -72,7 +80,7 @@ export async function getMeetingCommissions(req: Request, user: AuthUser): Promi
   const txs = new Map(((await col("funding_transactions").find({ _id: { $in: txIds } }, {
     projection: { student_id: 1, student_name: 1, student_code: 1, status: 1, approved_at: 1, requested_at: 1, txn_id: 1, transaction_id: 1, amount_aed: 1, course_payment: 1, meeting_link: 1, tags: 1 },
   }).toArray()) as any[]).map((t) => [String(t._id), t]));
-  const studentIds = [...new Set([...txs.values()].map((t) => String(t.student_id ?? "")).filter(Boolean))];
+  const studentIds = [...new Set([...[...txs.values()].map((t) => String(t.student_id ?? "")), ...credits.map((c) => String(c.student_id ?? ""))].filter(Boolean))];
   const codes = new Map(((await col("students").find({ _id: { $in: studentIds.map(toObjectId).filter(Boolean) as any[] } }, { projection: { student_code: 1, full_name: 1 } }).toArray()) as any[])
     .map((s) => [String(s._id), s]));
 
@@ -91,7 +99,10 @@ export async function getMeetingCommissions(req: Request, user: AuthUser): Promi
     let meeting: MeetingCommissionRow["meeting"] = null;
     const linkedId = String(t?.meeting_link?.meeting_id || c.meeting_outcome_id || "");
     const linked = linkedId ? byId.get(linkedId) : null;
-    if (linked) meeting = { id: linkedId, starts_at: String(linked.meeting?.starts_at ?? ""), title: String(linked.meeting?.title ?? ""), stage: String(linked.stage ?? ""), how: "linked" };
+    if (c.sales_close === true) {
+      const m = c.crm_meeting;
+      if (m) meeting = { id: "", starts_at: String(m.at ?? ""), title: String(m.title || `Held by ${m.name || m.email}`), stage: "", how: "crm" };
+    } else if (linked) meeting = { id: linkedId, starts_at: String(linked.meeting?.starts_at ?? ""), title: String(linked.meeting?.title ?? ""), stage: String(linked.stage ?? ""), how: "linked" };
     else if (sid && emails.get(String(c.recipient_id))) {
       const m: any = await col("meeting_outcomes").findOne(
         { student_ids: sid, "mentor.email": { $regex: `^\\s*${escRe(emails.get(String(c.recipient_id))!)}\\s*$`, $options: "i" }, "meeting.starts_at": { $lt: paidAt } },
@@ -102,13 +113,16 @@ export async function getMeetingCommissions(req: Request, user: AuthUser): Promi
     const usd = Number(c.commission_usd) || 0;
     const s = codes.get(sid);
     rows.push({
-      id: String(c._id), requested_at: paidAt, paid_on: String(t?.approved_at ?? ""), txn_id: String(t?.txn_id || t?.transaction_id || c.txn_id || ""),
-      payment_status: String(t?.status ?? ""),
+      id: String(c._id), requested_at: paidAt, paid_on: String(t?.approved_at ?? (c.sales_close === true ? c.requested_at ?? "" : "")), txn_id: String(t?.txn_id || t?.transaction_id || c.txn_id || ""),
+      payment_status: String(t?.status ?? (c.sales_close === true ? "APPROVED" : "")),
       student: { id: sid, name: String(s?.full_name ?? t?.student_name ?? c.student_name ?? "").trim(), code: String(s?.student_code ?? t?.student_code ?? "") },
-      course: String(t?.course_payment?.product || c.tag || ""), paid_aed: round2(Number(t?.course_payment?.paid_today_aed) || Number(t?.amount_aed) || 0),
+      course: String(t?.course_payment?.product || c.sales_close_course || c.tag || ""),
+      paid_aed: round2(Number(t?.course_payment?.paid_today_aed) || Number(t?.amount_aed) || Number(c.paid_aed) || 0),
       mentor: { id: String(c.recipient_id ?? ""), name: String(c.recipient_name || nameOf.get(String(c.recipient_id)) || "") },
       pct: Number(c.percentage) || 0, commission_usd: round2(usd), commission_aed: round2(usd * AED_PER_USD), status: String(c.status ?? ""),
       meeting,
+      position: String(c.position ?? "Meeting mentor"),
+      sales_close: c.sales_close === true ? { crm: String(c.crm ?? ""), crm_name: String(c.crm_name ?? ""), no_meeting: !c.crm_meeting } : null,
     });
   }
   const counted = rows.filter((r) => r.status !== "cancelled");

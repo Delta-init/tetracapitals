@@ -20,6 +20,7 @@ import { startLmsCsWorker } from "./students/lmsCs";
 import { startMergeLinkWorker } from "./students/lmsMergeLink";
 import { startMentorScheduleWorker } from "./students/mentorScheduleAlerts";
 import { startMeetingOutcomeWorker } from "./students/meetingOutcomes";
+import { startSalesCloseCommissionWorker } from "./functions/salesCloseCommission";
 import { startGuestReminderWorker } from "./students/programNotices";
 import { startRemindersWorker } from "./students/reminderWorker";
 import { startMeetingRequestWorker } from "./functions/meetingRequests";
@@ -93,6 +94,9 @@ async function main() {
   startMentorScheduleWorker();
   // How student meetings went (the mentor's form, kept in the LMS) onto the students every 2 minutes.
   startMeetingOutcomeWorker();
+  // Sales closes of MSNR, DQMP, DGMP and DSLP (from Root): their meeting mentor, Chiefs and loyalty credited every 10
+  // minutes — once switched on by scripts/sales-close-commission-backfill.ts --apply (SALES_CLOSE_COMMISSION=off).
+  startSalesCloseCommissionWorker();
   // Everyone's own reminders: the bell, a push and the chime 15 minutes before and at the time, every 30 seconds (REMINDERS=off).
   startRemindersWorker();
   // A meeting request waiting 4 hours: its CS and the CS Managers reminded once (MEETING_REQUEST_REMINDERS=off).

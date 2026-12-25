@@ -191,7 +191,7 @@ async function meetingsOf(transactionIds: string[]) {
   const oids = ids.map((x) => toObjectId(x)).filter(Boolean);
   const [credits, requests] = (await Promise.all([
     col("commission_credits").find({ transaction_id: { $in: ids }, is_pool: { $ne: true }, status: { $ne: "cancelled" } } as any,
-      { projection: { transaction_id: 1, recipient_id: 1, recipient_name: 1, position: 1, percentage: 1, base_amount: 1, commission_usd: 1 } }).toArray(),
+      { projection: { transaction_id: 1, recipient_id: 1, recipient_name: 1, position: 1, percentage: 1, base_amount: 1, commission_usd: 1, sales_close: 1, crm_meeting: 1, meeting_held_by_id: 1 } }).toArray(),
     col("funding_transactions").find({ _id: { $in: oids } } as any,
       { projection: { meeting_mentor_id: 1, meeting_mentor_name: 1, meeting_mentor_none: 1, commission_stopped: 1 } }).toArray(),
   ])) as [any[], any[]];
@@ -208,6 +208,16 @@ async function meetingsOf(transactionIds: string[]) {
     if (m) {
       out.set(id, { ...blank, name: String(userOf.get(String(m.recipient_id))?.full_name ?? m.recipient_name ?? ""),
         percentage: Number(m.percentage) || 0, base_usd: cents(Number(m.base_amount) || 0), amount_usd: cents(Number(m.commission_usd) || 0) });
+    } else if (theirs.some((c) => c.sales_close === true)) {
+      // A sales CRM's close (2026-12-25, functions/salesCloseCommission.ts): no request — the close named who held it.
+      const held = theirs.find((c) => c.crm_meeting)?.crm_meeting;
+      if (!held) out.set(id, { ...blank, none: true });
+      else {
+        const by = theirs.find((c) => c.meeting_held_by_id)?.meeting_held_by_id;
+        const own = by ? theirs.filter((c) => c.position === "Chief Mentor" && String(c.recipient_id) === String(by)) : [];
+        out.set(id, { ...blank, name: String(held.name || held.email || ""), chief: own.length > 0,
+          chief_percentage: own.reduce((n, c) => n + (Number(c.percentage) || 0), 0), chief_usd: cents(own.reduce((n, c) => n + (Number(c.commission_usd) || 0), 0)) });
+      }
     } else if (t?.meeting_mentor_none === true) {
       out.set(id, { ...blank, none: true });
     } else if (t?.meeting_mentor_id) {

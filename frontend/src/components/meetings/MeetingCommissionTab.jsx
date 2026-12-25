@@ -17,6 +17,9 @@ import { fn, when } from './meetingsUi';
    mentor's last Mentor Calendar meeting with the student before it, else
    "Not booked on the Mentor Calendar". A mentor sees their own, a Chief their
    team's, a CS Manager and admins everyone's (functions/meetingCommissions.ts).
+   Sales closes of MSNR, DQMP, DGMP and DSLP (2026-12-25) are listed too, tagged
+   with their CRM: the meeting mentor's credit and the Chief's — the mentor's
+   team Chief, or each Dubai Chief's share when nobody held a meeting.
 ──────────────────────────────────────────────────────────────────────────── */
 
 /** Who gets the tab — the server decides what they see. */
@@ -34,12 +37,15 @@ const STATUS = {
   cancelled: ['Reversed', 'bg-slate-100 text-slate-500 border-slate-200'],
 };
 const statusLabel = (s) => STATUS[s]?.[0] ?? s ?? '';
-const meetingText = (r) => (r.meeting ? `${when(r.meeting.starts_at)}${r.meeting.how === 'calendar' ? ' (from the Mentor Calendar)' : ''}` : 'Not booked on the Mentor Calendar');
+const meetingText = (r) => (r.meeting
+  ? `${when(r.meeting.starts_at)}${r.meeting.how === 'calendar' ? ' (from the Mentor Calendar)' : r.meeting.how === 'crm' ? ` (named on the ${r.sales_close?.crm_name || 'CRM'} close)` : ''}`
+  : r.sales_close ? 'No meeting held' : 'Not booked on the Mentor Calendar');
+const sourceText = (r) => (r.sales_close ? `${r.sales_close.crm_name || 'Sales CRM'} close` : 'CS course payment');
 
 function exportRows(rows, name) {
   const cell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const head = ['Payment raised', 'Student', 'Code', 'Course', 'Paid (AED)', 'Mentor', '%', 'Commission (AED)', 'Commission status', 'Meeting', 'Meeting stage', 'Payment ref'];
-  const lines = [head.map(cell).join(','), ...rows.map(r => [day(r.requested_at), r.student.name, r.student.code, r.course, r.paid_aed, r.mentor.name, r.pct, r.commission_aed, statusLabel(r.status), meetingText(r), r.meeting?.stage || '', r.txn_id].map(cell).join(','))];
+  const head = ['Payment raised', 'Source', 'Student', 'Code', 'Course', 'Paid (AED)', 'Mentor', 'As', '%', 'Commission (AED)', 'Commission status', 'Meeting', 'Meeting stage', 'Payment ref'];
+  const lines = [head.map(cell).join(','), ...rows.map(r => [day(r.requested_at), sourceText(r), r.student.name, r.student.code, r.course, r.paid_aed, r.mentor.name, r.position || 'Meeting mentor', r.pct, r.commission_aed, statusLabel(r.status), meetingText(r), r.meeting?.stage || '', r.txn_id].map(cell).join(','))];
   const blob = new Blob(['﻿' + lines.join('\n')], { type: 'text/csv;charset=utf-8' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -58,7 +64,7 @@ export default function MeetingCommissionTab({ days }) {
   });
   const needle = search.trim().toLowerCase();
   const rows = useMemo(() => (data?.rows ?? []).filter(r => !needle
-    || [r.student.name, r.student.code, r.course, r.mentor.name, r.txn_id].some(v => String(v ?? '').toLowerCase().includes(needle))), [data, needle]);
+    || [r.student.name, r.student.code, r.course, r.mentor.name, r.txn_id, r.sales_close?.crm_name].some(v => String(v ?? '').toLowerCase().includes(needle))), [data, needle]);
   const totals = data?.totals;
 
   return (
@@ -91,7 +97,7 @@ export default function MeetingCommissionTab({ days }) {
 
       <p className="flex items-center gap-2 text-xs text-slate-500">
         <CalendarCheck className="h-3.5 w-3.5" />
-        The Meeting mentor's commission on each course payment raised in these days{data?.sees === 'own' ? ' — yours' : data?.sees === 'team' ? ' — your team’s' : ''}. Reversed ones are listed but not counted.
+        The Meeting mentor's commission on each course payment raised in these days, and on each payment of a sales close of MSNR, DQMP, DGMP or DSLP (with its Chief's){data?.sees === 'own' ? ' — yours' : data?.sees === 'team' ? ' — your team’s' : ''}. Reversed ones are listed but not counted.
         {isFetching && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
       </p>
 
@@ -119,9 +125,9 @@ export default function MeetingCommissionTab({ days }) {
                             {r.student.id ? <Link to={`${createPageUrl('StudentDetail')}?id=${r.student.id}`} className="font-medium text-slate-900 hover:text-blue-600">{r.student.name || 'Student'}</Link> : <span className="font-medium">{r.student.name || 'Student'}</span>}
                             <div className="font-mono text-xs text-slate-400">{r.student.code}</div>
                           </td>
-                          <td className="px-3 py-2">{r.course || '—'}</td>
+                          <td className="px-3 py-2">{r.course || '—'}{r.sales_close && <div className="mt-0.5"><span className="inline-flex rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 text-xs font-medium text-violet-700">{sourceText(r)}</span></div>}</td>
                           <td className="whitespace-nowrap px-3 py-2 text-right">{aed(r.paid_aed)}{r.payment_status && r.payment_status !== 'APPROVED' && <div className="text-xs text-rose-600">{r.payment_status.toLowerCase()}</div>}</td>
-                          <td className="px-3 py-2">{r.mentor.name}</td>
+                          <td className="px-3 py-2">{r.mentor.name}{r.position === 'Chief Mentor' && <div className="text-xs text-slate-500">Chief Mentor{r.sales_close?.no_meeting ? ' — no meeting, shared by the Chiefs' : ''}</div>}</td>
                           <td className="whitespace-nowrap px-3 py-2 text-right font-medium">{aed(r.commission_aed)}<div className="text-xs font-normal text-slate-400">{r.pct}%</div></td>
                           <td className="px-3 py-2"><span className={`inline-flex rounded-full border px-2 py-0.5 text-xs font-medium ${STATUS[r.status]?.[1] ?? STATUS.cancelled[1]}`}>{statusLabel(r.status)}</span></td>
                           <td className="px-3 py-2">
@@ -131,9 +137,10 @@ export default function MeetingCommissionTab({ days }) {
                                 <div className="mt-0.5 flex flex-wrap items-center gap-1 text-xs text-slate-500">
                                   {r.meeting.stage && <MeetingStageBadge stage={r.meeting.stage} />}
                                   {r.meeting.how === 'calendar' && <span title="The request names no meeting — the mentor's last Mentor Calendar meeting with the student before the payment">from the calendar</span>}
+                                  {r.meeting.how === 'crm' && <span>{r.meeting.title} — named on the close</span>}
                                 </div>
                               </>
-                            ) : <span className="text-xs text-slate-400">Not booked on the Mentor Calendar</span>}
+                            ) : <span className="text-xs text-slate-400">{r.sales_close ? 'No meeting held' : 'Not booked on the Mentor Calendar'}</span>}
                           </td>
                         </tr>
                       ))}
