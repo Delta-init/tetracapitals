@@ -177,6 +177,21 @@ check("…the history has both steps", (await db.collection("student_history").c
 r = await call("POST", "/api/functions/correctFundingRequest", { id: String(deposit._id), note: "again" }, tCs);
 check("correcting one not sent back: refused", r.status === 409);
 
+step("Raised by the MT5 Desk for a CS's student, and sent back");
+// The CS's Funding Requests page lists it by the student's CS on the request (frontend MyFundingRequests.jsx).
+const byDesk = tx(s2, { bonus_credit: "sales_close", sales_close: { invoice_id: "inv-9", invoice_number: "IN-0009", course: "COURSE 9" }, requested_by_id: "desk-1", requested_by_name: "Desk Person", initiating_mentor_id: "desk-1", initiating_mentor_name: "Desk Person" });
+await db.collection("funding_transactions").insertOne(byDesk as any);
+const countOf = async () => (await call("POST", "/api/functions/getNavCounts", {}, tCs)).body.funding_sent_back;
+const was = await countOf();
+r = await call("POST", "/api/functions/sendFundingBack", { id: String(byDesk._id), fields: ["mt5"], note: "Another account" }, tBroker);
+check("sent back: counted for the student's CS, and they're told", r.status === 200 && (await countOf()) === was + 1
+  && (await db.collection("notifications").countDocuments({ user_id: String(cs._id), type: "funding_returned", title: /Student Two/ })) === 1, JSON.stringify(r.body));
+r = await call("GET", "/api/entities/FundingTransaction?limit=100000&skip=0", undefined, tCs);
+const seen = (Array.isArray(r.body) ? r.body : r.body.data ?? r.body.items ?? []).find((t: any) => t.id === String(byDesk._id));
+check("…it reaches their page, with whose it is and who raised it", seen?.primary_mentor_id === String(cs._id) && !!seen?.returned?.at && seen?.requested_by_name === "Desk Person", String(r.status));
+r = await call("POST", "/api/functions/correctFundingRequest", { id: String(byDesk._id), mt5Login: "7009009", note: "Right one" }, tCs);
+check("…and the CS may correct it: off their count", r.status === 200 && (await countOf()) === was, JSON.stringify(r.body));
+
 console.log(`\n${pass}/${pass + fail} checks passed`);
 await client.close();
 process.exit(fail ? 1 : 0);

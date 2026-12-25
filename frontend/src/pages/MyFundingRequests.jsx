@@ -246,6 +246,18 @@ export default function MyFundingRequests() {
     }
   }
 
+  // Raised by somebody else for a student of mine (the user, 2026-12-25: the MT5 Desk raises bonuses for a CS's
+  // students, and one sent back never showed here): bonus credits, which earn nobody commission, at every stage, and
+  // anything sent back that I may correct — what the sidebar counts (backend fundingCorrections.ts returnedFilter).
+  // Listed only: never part of the commission figures below, which are of what I raised.
+  const raisedForMine = isAssistance || isCsManager ? [] : (() => {
+    const mine = new Set(myTransactions.map(t => t.id));
+    return transactions.filter(t => t.primary_mentor_id === currentUser.id && !mine.has(t.id)
+      && (!!t.bonus_credit || (t.status === 'PENDING' && !!t.returned?.at)));
+  })();
+  const raisedForMineIds = new Set(raisedForMine.map(t => t.id));
+  const listedTransactions = [...myTransactions, ...raisedForMine];
+
   // Calculate MY commission
   const selectedQuarterRange = getQuarterDateRange(selectedQuarter, selectedYear);
   const isCurrentQuarter = selectedQuarter === Math.ceil((new Date().getMonth() + 1) / 3) && selectedYear === new Date().getFullYear();
@@ -399,7 +411,7 @@ export default function MyFundingRequests() {
 
   // Request History rows — pending referrals, then adjustments, then requests —
   // filtered here so the table can show them 25 to a page.
-  const filteredTransactions = myTransactions.filter(t => {
+  const filteredTransactions = listedTransactions.filter(t => {
     const d = new Date(t.requested_at || t.created_date);
     if (dateFrom && d < new Date(dateFrom)) return false;
     if (dateTo && d > new Date(dateTo + 'T23:59:59')) return false;
@@ -433,7 +445,7 @@ export default function MyFundingRequests() {
   const updatedOf = (t) => String(t.updated_date || t.approved_at || t.requested_at || t.created_date || '');
   const byNewest = (a, b) => (needsCorrection(b) ? 1 : 0) - (needsCorrection(a) ? 1 : 0) || updatedOf(b).localeCompare(updatedOf(a));
   filteredTransactions.sort(byNewest);
-  const toCorrect = myTransactions.filter(needsCorrection);
+  const toCorrect = listedTransactions.filter(needsCorrection);
   // …on the first page too.
   // The All CS / Team tab: its search and filters, sent back first, then the latest updated.
   const teamCsOptions = [...new Set(teamTransactions.map(t => t.primary_mentor_name).filter(Boolean))].sort();
@@ -853,7 +865,10 @@ export default function MyFundingRequests() {
                                       {transaction.already_credited?.at && <div className="mt-1 text-[11px] font-medium text-emerald-700" title={transaction.already_credited.note || ''}>Already credited</div>}
                                     <FinanceApprovalNote transaction={transaction} />
                                   </TableCell>
-                                  <TableCell className="font-medium">{transaction.student_name}</TableCell>
+                                  <TableCell className="font-medium">
+                                    {transaction.student_name}
+                                    {raisedForMineIds.has(transaction.id) && <div className="mt-0.5 text-[11px] font-normal text-slate-500">Raised by {transaction.requested_by_name || transaction.initiating_mentor_name || 'somebody else'}</div>}
+                                  </TableCell>
                                   <TableCell className="font-mono text-sm text-blue-600">{transaction.student_code}</TableCell>
                                   <TableCell className="text-sm"><MeetingByCell transaction={transaction} user={currentUser} onEdit={setMeetingByTx} /></TableCell>
                                   <TableCell className="font-mono text-sm">
