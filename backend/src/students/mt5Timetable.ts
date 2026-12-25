@@ -30,9 +30,11 @@ const MINUTE = 60_000;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-export interface TimetableAsk { day: string; start: string; end: string; minutes: number; breakFrom?: string; breakTo?: string }
+export interface TimetableAsk { day: string; start: string; end: string; minutes: number; breakFrom?: string; breakTo?: string;
+  /** Only students with no MT5 account yet (scripts/book-needs-call-timetable.ts, 2026-12-25). */
+  withoutMt5?: boolean }
 export interface Slot { student_id: string; student_name: string; student_code: string; cs_name: string; waiting_days: number; at: string; desk_id: string; desk_name: string }
-export interface Timetable { day: string; slots: Slot[]; left: { student_id: string; student_name: string; student_code: string; cs_name: string }[]; already_booked: number; desk: { id: string; name: string; calls: number }[] }
+export interface Timetable { day: string; slots: Slot[]; left: { student_id: string; student_name: string; student_code: string; cs_name: string }[]; already_booked: number; have_mt5?: number; desk: { id: string; name: string; calls: number }[] }
 
 /** "2026-12-26" + "10:30" in Dubai, as an instant (ms). */
 const dubaiAt = (day: string, hhmm: string) => Date.parse(`${day}T${hhmm}:00.000Z`) - DUBAI_OFFSET_MS;
@@ -69,9 +71,16 @@ export async function planNeedsCallTimetable(user: AuthUser, a: TimetableAsk, no
   if (reach) match.primary_mentor_id = { $in: reach };
   const students = (await col("students").find(match, { projection: { full_name: 1, student_code: 1, primary_mentor_name: 1 } }).toArray()) as any[];
   const open = new Set(((await col(CALLS).find({ student_id: { $in: students.map((s) => String(s._id)) }, status: "booked" }, { projection: { student_id: 1 } }).toArray()) as any[]).map((c) => String(c.student_id)));
-  const pending = await bonusPendingOf(students.filter((s) => !open.has(String(s._id))).map((s) => String(s._id)));
+  // Only those with no MT5 account yet, when asked: the others are left out as if booked (counted apart).
+  let hasMt5 = new Set<string>();
+  if (a.withoutMt5) {
+    hasMt5 = new Set(((await col("mt5_accounts").find({ student_id: { $in: students.map((s) => String(s._id)) } }, { projection: { student_id: 1 } }).toArray()) as any[]).map((x) => String(x.student_id)));
+    for (const s of students) if (hasMt5.has(String(s._id)) && !open.has(String(s._id))) open.add(`mt5:${String(s._id)}`);
+  }
+  const skip = (id: string) => open.has(id) || hasMt5.has(id);
+  const pending = await bonusPendingOf(students.filter((s) => !skip(String(s._id))).map((s) => String(s._id)));
   const queue = students
-    .filter((s) => !open.has(String(s._id)))
+    .filter((s) => !skip(String(s._id)))
     .map((s) => ({ s, since: pending.get(String(s._id))?.since || "" }))
     .sort((x, y) => (x.since || "~").localeCompare(y.since || "~") || String(x.s.full_name ?? "").localeCompare(String(y.s.full_name ?? "")));
 
@@ -105,7 +114,8 @@ export async function planNeedsCallTimetable(user: AuthUser, a: TimetableAsk, no
   return {
     day: a.day, slots,
     left: queue.slice(next).map(({ s }) => ({ student_id: String(s._id), student_name: String(s.full_name ?? "").trim() || s.student_code || "A student", student_code: s.student_code ?? "", cs_name: s.primary_mentor_name ?? "" })),
-    already_booked: open.size,
+    already_booked: [...open].filter((id) => !id.startsWith("mt5:")).length,
+    ...(a.withoutMt5 ? { have_mt5: [...open].filter((id) => id.startsWith("mt5:")).length } : {}),
     desk: desk.map((d) => ({ ...d, calls: slots.filter((x) => x.desk_id === d.id).length })),
   };
 }
