@@ -30,7 +30,9 @@ interface Event { id: string; kind: Kind; at: string; studentId: string; student
 const blank = () => ({
   booked: 0, done: 0, collected: 0, sentBack: 0,
   reasons: { no_answer: 0, not_ready: 0, wrong_number: 0 } as Record<SendBack, number>,
-  corrections: 0, bonus: { raised: 0, usd: 0, pending: 0, approved: 0, rejected: 0 }, approved: 0, rejected: 0, openToday: 0, upcoming: 0, overdue: 0, lastActivityAt: null as string | null,
+  corrections: 0, bonus: { raised: 0, usd: 0, pending: 0, approved: 0, rejected: 0 },
+  // Their MT5 collected commission in the period — 2 AED each (students/mt5DeskCommission.ts, 2026-12-26).
+  commission: { count: 0, aed: 0 }, approved: 0, rejected: 0, openToday: 0, upcoming: 0, overdue: 0, lastActivityAt: null as string | null,
 });
 type Figures = ReturnType<typeof blank>;
 
@@ -58,7 +60,7 @@ async function people(only?: string) {
 async function gather(period: Period, ids: string[]) {
   const now = new Date().toISOString();
   const dayEnd = new Date(Date.parse(`${businessToday()}T00:00:00+04:00`) + 86_400_000).toISOString();
-  const [calls, bonuses, credits, raised, lastBonus, lastCredit] = (await Promise.all([
+  const [calls, bonuses, credits, raised, lastBonus, lastCredit, earned] = (await Promise.all([
     // A booking replaced by a later one is not work done, nor waiting.
     col("mt5_calls").find({ status: { $ne: "replaced" }, $or: [{ desk_id: { $in: ids } }, { done_by_id: { $in: ids } }, { "edits.by_id": { $in: ids } }] }, { projection: { phone: 0, reminder: 0 } }).toArray(),
     // The approval screens write approved_by / approved_at for a rejection too.
@@ -73,9 +75,14 @@ async function gather(period: Period, ids: string[]) {
     // Their latest decision of any date, for "last active".
     col("funding_transactions").aggregate([{ $match: { status: { $in: ["APPROVED", "REJECTED"] }, approved_by_id: { $in: ids } } }, { $group: { _id: "$approved_by_id", at: { $max: "$approved_at" } } }]).toArray(),
     col("credit_requests").aggregate([{ $match: { "decided.by_id": { $in: ids } } }, { $group: { _id: "$decided.by_id", at: { $max: "$decided.at" } } }]).toArray(),
-  ])) as [any[], any[], any[], any[], any[], any[]];
+    col("commission_credits").find({ mt5_desk: true, recipient_id: { $in: ids }, requested_at: range(period), status: { $ne: "cancelled" } }, { projection: { recipient_id: 1, commission_aed: 1 } }).toArray(),
+  ])) as [any[], any[], any[], any[], any[], any[], any[]];
 
   const figures = new Map<string, Figures>(ids.map((id) => [id, blank()]));
+  for (const c of earned) {
+    const f = figures.get(String(c.recipient_id));
+    if (f) { f.commission.count++; f.commission.aed = Math.round((f.commission.aed + (Number(c.commission_aed) || 0)) * 100) / 100; }
+  }
   const events = new Map<string, Event[]>(ids.map((id) => [id, []]));
   const seen = (who: unknown, at: unknown) => {
     const f = figures.get(String(who)), t = text(at);

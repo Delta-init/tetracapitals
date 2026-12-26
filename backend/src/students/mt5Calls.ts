@@ -8,6 +8,7 @@ import { csManagerReach } from "../lib/userLocation";
 import { IS_STUDENT } from "./notStudent";
 import { keepMt5, mt5LoginOf, MT5_LOGIN } from "./mt5";
 import { takeNext } from "./intake";
+import { creditMt5Collected } from "./mt5DeskCommission";
 
 /* ────────────────────────────────────────────────────────────────────────────
    MT5 calls (the user, 2026-12-13): a new student is onboarded with no MT5
@@ -261,6 +262,8 @@ export async function saveMt5Outcome(
       status: "collected", mt5_login: login, mt5_server: server, mt5_email: email, outcome_note: note, done_at: now, done_by_id: user.id, done_by_name: by.name, updated_date: now,
     } }, { returnDocument: "after" });
     if (!r) throw new Mt5CallError("This call is already done", 409);
+    // 2 AED for the desk person who got it (./mt5DeskCommission.ts, 2026-12-26).
+    await creditMt5Collected(r as any, { id: user.id, name: by.name, onDesk: isMt5Desk(user) });
     if (c.cs_id) await notify([c.cs_id], {
       type: "mt5_call_collected", title: `MT5 account in: ${c.student_name}`,
       body: `MT5 ${login} · ${server} — from ${by.name} on the MT5 Desk`.slice(0, 300), link: `/StudentDetail?id=${c.student_id}`,
