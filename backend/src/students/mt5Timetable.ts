@@ -145,3 +145,61 @@ export async function bookNeedsCallTimetable(user: AuthUser, a: TimetableAsk): P
   }
   return { booked, failed, left: plan.left.length };
 }
+
+/* ── A new student, booked by themselves (the user, 2026-12-26: "if new student came to CS Portal from sales portals
+   it will auto call book for that day's available slot … if they do not have the MT5") ─────────────────────────
+   A student created from finance (a sales CRM close) with no MT5 account gets an MT5 call in the MT5 Desk's first free
+   10-minute slot from 15 minutes on, 10:00–19:00 Dubai, Monday to Saturday — the next working day once today is full
+   or over. The desk person free first takes it; both free, the desk's turn decides. A normal MT5 call: the desk
+   person is told as usual, and so is the CS. Never in the way of the student arriving: a failure is only logged. */
+
+export const AUTO_HOURS = { start: "10:00", end: "19:00", minutes: 10, leadMinutes: 15, daysAhead: 7 };
+const SYSTEM = { id: "000000000000000000000000", email: "", full_name: "Automatic MT5 booking", app_role: "super_admin" };
+
+/** The first slot from `from` (ms) a desk person is free in: { at, deskId } — or null within the days ahead. */
+export async function firstFreeSlot(from: number, deskIds: string[], pick: (free: string[]) => Promise<string>): Promise<{ at: number; deskId: string } | null> {
+  const len = AUTO_HOURS.minutes * MINUTE;
+  const startDay = new Date(from + DUBAI_OFFSET_MS).toISOString().slice(0, 10);
+  const until = dubaiAt(startDay, "00:00") + (AUTO_HOURS.daysAhead + 1) * 86_400_000;
+  const calls = (await col(CALLS).find({ status: "booked", desk_id: { $in: deskIds }, call_at: { $gte: new Date(from - len).toISOString(), $lt: new Date(until).toISOString() } }, { projection: { desk_id: 1, call_at: 1 } }).toArray()) as any[];
+  const busy = (deskId: string, at: number) => calls.some((c) => String(c.desk_id) === deskId && Math.abs(Date.parse(c.call_at) - at) < len);
+  for (let i = 0; i <= AUTO_HOURS.daysAhead; i++) {
+    const day = new Date(dubaiAt(startDay, "00:00") + i * 86_400_000 + DUBAI_OFFSET_MS).toISOString().slice(0, 10);
+    if (new Date(`${day}T00:00:00Z`).getUTCDay() === 0) continue;               // Sunday off
+    const open = dubaiAt(day, AUTO_HOURS.start), close = dubaiAt(day, AUTO_HOURS.end);
+    for (let at = open; at + len <= close; at += len) {
+      if (at < from) continue;
+      const free = deskIds.filter((id) => !busy(id, at));
+      if (free.length) return { at, deskId: free.length === 1 ? free[0]! : await pick(free) };
+    }
+  }
+  return null;
+}
+
+/** Books a just-arrived student's MT5 call, when they have no MT5 account and no call booked. Returns what it did. */
+export async function autoBookMt5(studentId: string, source: string, now = Date.now()): Promise<{ booked?: { at: string; desk: string }; skipped?: string }> {
+  try {
+    if (await col("mt5_accounts").findOne({ student_id: studentId }, { projection: { _id: 1 } })) return { skipped: "has an MT5 account" };
+    if (await col(CALLS).findOne({ student_id: studentId, status: "booked" }, { projection: { _id: 1 } })) return { skipped: "a call is booked already" };
+    const desk = await deskPeople();
+    if (!desk.length) return { skipped: "nobody on the MT5 Desk" };
+    const { nextDeskPerson } = await import("./mt5Calls");
+    const pick = async (free: string[]) => { const n = await nextDeskPerson(); return n && free.includes(String(n._id)) ? String(n._id) : free[0]!; };
+    const lead = AUTO_HOURS.leadMinutes * MINUTE, len = AUTO_HOURS.minutes * MINUTE;
+    const from = Math.ceil((now + lead) / len) * len;                          // on the 10-minute grid
+    const slot = await firstFreeSlot(from, desk.map((d) => d.id), pick);
+    if (!slot) return { skipped: `no free slot in the next ${AUTO_HOURS.daysAhead} days` };
+    const call = await bookMt5Call(SYSTEM, { studentId, at: new Date(slot.at).toISOString(), deskId: slot.deskId, note: `New student from ${source} — booked automatically` });
+    if (call.cs_id) {
+      await notify([call.cs_id], {
+        type: "mt5_call_booked", title: `MT5 call booked: ${call.student_name}`,
+        body: `${dubaiTime(call.call_at)} (Dubai) with ${call.desk_name} — booked automatically for your new student`.slice(0, 300),
+        link: "/Mt5Calls",
+      }).catch(() => {});
+    }
+    return { booked: { at: call.call_at, desk: call.desk_name } };
+  } catch (err) {
+    console.error("[mt5 auto-book] could not book", { studentId, err: err instanceof Error ? err.message : err });
+    return { skipped: err instanceof Error ? err.message : "could not book" };
+  }
+}

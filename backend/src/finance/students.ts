@@ -359,5 +359,7 @@ export async function handleFinanceStudents(req: Request): Promise<Response> {
     unique: { field: "finance_invoice_id", value: invoiceId, existing: "invoice", detail: "This invoice's student is already here" },
   });
   if (created.created) void tellLeaders(created.studentId, course);
+  // No MT5 account yet: their MT5 call booked in the MT5 Desk's next free slot (students/mt5Timetable.ts, 2026-12-26).
+  if (created.created) void import("../students/mt5Timetable").then((m) => m.autoBookMt5(created.studentId, salesCrmName(salesCrm)));
   return ok(created);
 }
