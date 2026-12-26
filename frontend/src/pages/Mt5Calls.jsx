@@ -125,7 +125,7 @@ function CallsTable({ desk }) {
                     )}
                     {c.status === 'booked' && desk && (
                       <div className="flex justify-end gap-2">
-                        {c.phone && <Button asChild size="sm" variant="outline"><a href={`tel:${c.phone.replace(/[^\d+]/g, '')}`}><Phone className="mr-1 h-3.5 w-3.5" />Call</a></Button>}
+                        {c.phone && <Button asChild size="sm" variant="outline"><a href={`tel:${String(c.phone).replace(/[^\d+]/g, '')}`}><Phone className="mr-1 h-3.5 w-3.5" />Call</a></Button>}
                         <Button size="sm" onClick={() => setDoing(c)}>After the call</Button>
                       </div>
                     )}

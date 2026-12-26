@@ -76,6 +76,8 @@ export async function bookingReach(user: AuthUser): Promise<string[] | null> {
 const inReach = (reach: string[] | null, csId: string) => reach === null || reach.includes(csId);
 
 const nameOf = (u: any) => String(u?.full_name ?? "").trim() || String(u?.email ?? "");
+/** A phone as text: some students' phones are kept as numbers (an import), which the page took as text and crashed on (2026-12-26). */
+const phoneText = (v: unknown) => (v === null || v === undefined ? "" : String(v).trim());
 const studentName = (s: any) => String(s?.full_name ?? "").trim() || s?.student_code || "A student";
 
 /** The people on the MT5 Desk, to book. */
@@ -106,7 +108,7 @@ export async function nextDeskPerson(): Promise<{ _id: unknown; full_name?: stri
 }
 
 const rowOf = (c: any) => ({
-  id: String(c._id), student_id: c.student_id, student_name: c.student_name, student_code: c.student_code, phone: c.phone ?? "",
+  id: String(c._id), student_id: c.student_id, student_name: c.student_name, student_code: c.student_code, phone: phoneText(c.phone),
   cs_id: c.cs_id, cs_name: c.cs_name, desk_id: c.desk_id, desk_name: c.desk_name, call_at: c.call_at, status: c.status as Mt5CallStatus,
   note: c.note ?? "", booked_by_name: c.booked_by_name ?? "", reason: c.reason ?? null, outcome_note: c.outcome_note ?? "",
   mt5_login: c.mt5_login ?? "", mt5_server: c.mt5_server ?? "", mt5_email: c.mt5_email ?? "", done_at: c.done_at ?? null,
@@ -137,7 +139,7 @@ export async function needsMt5(user: AuthUser, days: number): Promise<{ students
   for (const c of calls) if (!latest.has(c.student_id)) latest.set(c.student_id, c);
   return {
     students: open.map((s) => ({
-      id: String(s._id), full_name: studentName(s), student_code: s.student_code ?? "", phone: s.phone ?? "",
+      id: String(s._id), full_name: studentName(s), student_code: s.student_code ?? "", phone: phoneText(s.phone),
       cs_id: String(s.primary_mentor_id ?? ""), cs_name: s.primary_mentor_name ?? "", onboarded_at: s.onboarded_at ?? null,
       call: latest.has(String(s._id)) ? rowOf(latest.get(String(s._id))) : null,
     })),
@@ -184,7 +186,7 @@ export async function bookMt5Call(user: AuthUser, b: { studentId: string; at: st
   const sid = String(s._id);
   await col(CALLS).updateMany({ student_id: sid, status: { $in: ["booked", "sent_back"] } }, { $set: { status: "replaced", updated_date: now } });
   const doc = {
-    student_id: sid, student_name: studentName(s), student_code: s.student_code ?? "", phone: s.phone ?? "",
+    student_id: sid, student_name: studentName(s), student_code: s.student_code ?? "", phone: phoneText(s.phone),
     cs_id: csId, cs_name: csUser ? nameOf(csUser) : String(s.primary_mentor_name ?? ""),
     desk_id: String(desk._id), desk_name: nameOf(desk), call_at: new Date(at).toISOString(), status: "booked" as Mt5CallStatus,
     note: String(b.note ?? "").trim().slice(0, 500), booked_by_id: user.id, booked_by_name: nameOf(user),
