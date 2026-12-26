@@ -216,9 +216,23 @@ async function mt5Filter(kind: "has" | "none"): Promise<Record<string, any>> {
   return { _id: kind === "has" ? { $in: ids } : { $nin: ids } };
 }
 
+/**
+ * The search box: name, code, email or phone — and, since 2026-12-26 ("we need option to search MT5 also"), an MT5
+ * login saved on the student (mt5_accounts), whole or in part. Either matches.
+ */
+export async function searchFilter(q: string): Promise<Record<string, any> | null> {
+  const text = textMatch(["full_name", "student_code", "email", "phone"], q);
+  if (!text) return null;
+  const login = q.replace(/\s+/g, "");
+  if (login.length < 3) return text;
+  const ids = ((await col("mt5_accounts").distinct("student_id", { $expr: { $regexMatch: { input: { $convert: { input: "$mt5_login", to: "string", onError: "", onNull: "" } }, regex: escapeRe(login), options: "i" } } })) as unknown[])
+    .map((id) => toObjectId(String(id))).filter(Boolean);
+  return ids.length ? { $or: [text, { _id: { $in: ids } }] } : text;
+}
+
 async function filters(user: AuthUser, tab: Tab, f: any): Promise<Record<string, any>[]> {
   const out: Record<string, any>[] = [];
-  const search = textMatch(["full_name", "student_code", "email", "phone"], str(f?.search, 100));
+  const search = await searchFilter(str(f?.search, 100));
   if (search) out.push(search);
   if (f?.onlyNew) out.push({ new_for_id: user.id, primary_mentor_id: user.id });
   const tag = anyOf(many(f?.tag).map(tagFilter));
